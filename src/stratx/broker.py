@@ -88,7 +88,7 @@ class StratX:
     def __init__(self):
         mode = str(os.getenv("STRATX_EXPIRY_MODE", "NON_EXPIRY")).strip().upper()
         self.stratx_expiry_mode = mode.replace("-", "_").replace(" ", "_")
-        self.impulse_offset = 1 if self.stratx_expiry_mode == "EXPIRY" else 0
+        self.impulse_offset = {"EXPIRY": 1, "ITM": -1}.get(self.stratx_expiry_mode, 0)
         printt(f"STRATX_EXPIRY_MODE | strategy={str(cre.strategy_name).strip().upper()} | mode={self.stratx_expiry_mode} | otm_offset={self.impulse_offset}")
 
     def get_stratx_session(self):

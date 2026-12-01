@@ -52,7 +52,12 @@ from src import heading as hed
 
 data = hed.data
 copy_trade_paused = threading.Event()
-stratx_started_mode = None
+stratx_started_strike_mode = None
+STRATX_STRIKE_MODES = {
+    "Same Strike": ("NON_EXPIRY", 0),
+    "1 Strike Far": ("EXPIRY", 1),
+    "1 Strike Near": ("ITM", -1),
+}
 STRATX_NET_LIMIT_NAMES = (
     "NIFTY_CE_POS_NET",
     "NIFTY_CE_NEG_NET",
@@ -187,7 +192,7 @@ def get_start_config_errors():
     return errors
 
 def run_algo():
-    global stratx_started_mode
+    global stratx_started_strike_mode
     config_errors = get_start_config_errors()
     if config_errors:
         messagebox.showerror("Configuration Error", "Please fix these settings in credentials.py:\n\n" + "\n".join(config_errors), parent=root)
@@ -195,16 +200,16 @@ def run_algo():
 
     algo_button.config(state='disabled')
     if cre.broker.upper() == "STRATX":
-        selected_mode = "EXPIRY" if stratx_expiry_var.get() == "1 Strike Far" else "NON_EXPIRY"
-        stratx_started_mode = selected_mode
-        os.environ["STRATX_EXPIRY_MODE"] = selected_mode
-        print(f"[INFO] StratX strike mode: {stratx_expiry_var.get()}")
+        stratx_started_strike_mode = stratx_expiry_var.get()
+        mode, _ = STRATX_STRIKE_MODES[stratx_started_strike_mode]
+        os.environ["STRATX_EXPIRY_MODE"] = mode
+        print(f"[INFO] StratX strike mode: {stratx_started_strike_mode}")
     thread = threading.Thread(target=exec_script, args=('src/zFinalMulti.py', on_algo_complete))
     thread.start()
 
 def on_algo_complete():
-    global stratx_started_mode
-    stratx_started_mode = None
+    global stratx_started_strike_mode
+    stratx_started_strike_mode = None
     algo_button.config(state='normal')
 
 def get_config_info():
@@ -220,9 +225,9 @@ def get_config_info():
         lines.append(f"Net Client ID: {net_client_id}")
 
         if str(cre.strategy_name).strip().upper() in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE"):
-            mode = stratx_started_mode or ("EXPIRY" if stratx_expiry_var.get() == "1 Strike Far" else "NON_EXPIRY")
-            offset = 1 if mode == "EXPIRY" else 0
-            lines.append(f"OTM Offset: {offset} ({'1 Strike Far' if offset else 'Same Strike'})")
+            strike_mode = stratx_started_strike_mode or stratx_expiry_var.get()
+            _, offset = STRATX_STRIKE_MODES[strike_mode]
+            lines.append(f"Strike Offset: {offset} ({strike_mode})")
 
     def net_range(bucket):
         try:
@@ -546,9 +551,9 @@ if cre.broker.upper() == "STRATX":
     expiry_dropdown = ttk.Combobox(
         button_frame,
         textvariable=stratx_expiry_var,
-        values=("Same Strike", "1 Strike Far"),
+        values=tuple(STRATX_STRIKE_MODES),
         state="readonly",
-        width=12
+        width=max(map(len, STRATX_STRIKE_MODES))
     )
     expiry_dropdown.grid(row=0, column=1, padx=(2, 8), pady=4)
     action_column = 2

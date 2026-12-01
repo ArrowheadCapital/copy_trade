@@ -99,7 +99,7 @@ The most important settings are:
 | `niftyFreeze`,`bnfFreeze`,`sensexFreeze`,`bankex`,`midcpnifty`,`finnifty`                                                                                       | Freeze quantity limits from `shared_config.py`, used while placing/splitting orders.                                                                                                                                                                                                                                                              |
 | `optionInstrumentPath`                                                                                                                                                    | StratX instrument CSV path, loaded from`OPTION_INSTRUMENT_CSV`in`.env`.                                                                                                                                                                                                                                              |
 | `strategy_name`                                                                                                                                                           | Strategy name sent in StratX payload. Strategy-specific OTM logic also uses this value.                                                                                                                                                                                                                                  |
-| StratX Strike Mode dropdown                                                                                                                                               | StratX Impulse Core and Volatility Core strike mode in the GUI. Default `Same Strike` uses offset `0`; `1 Strike Far` uses offset `1`.                                                                                                                                                                                                            |
+| StratX Strike Mode dropdown | Applies to Impulse Core, Volatility Core and Prime Core. `Same Strike` (default) uses offset `0`, `1 Strike Far` uses `+1`, and `1 Strike Near` uses `-1`. |
 | `NIFTY_CE_POS_NET`,`NIFTY_CE_NEG_NET`,`NIFTY_PE_POS_NET`,`NIFTY_PE_NEG_NET`,`SENSEX_CE_POS_NET`,`SENSEX_CE_NEG_NET`,`SENSEX_PE_POS_NET`,`SENSEX_PE_NEG_NET` | Shared GreekSoft/StratX positive-side and negative-side net quantity limits. BUY increases net toward the positive limit. SELL decreases net toward the negative limit. If full quantity crosses the relevant side limit, the order may be reduced to the maximum valid lot-multiple quantity. |
 | `STRATX_NET_CLIENT_ID`                                                                                                                                                    | Client id used for StratX orderbook rollback, default`Y05601`.                                                                                                                                                                                                                                                         |
 
@@ -1356,12 +1356,12 @@ It first checks `bse_contract_by_exchange_id`, then falls back to dataframe filt
 
 ### `get_otm_strike(symbol, right, strike, offset)`
 
-Calculates OTM strike:
+Calculates the destination strike from the source strike and a signed offset:
 
 * NIFTY step: 50
 * SENSEX step: 100
 
-For CE, strike increases. For PE, strike decreases.
+A positive offset moves the CE strike up and the PE strike down. A negative offset moves the CE strike down and the PE strike up. The existing ITM check still applies to the resulting strike relative to the live underlying.
 
 ### `get_otm_description(symbol, expiry_yyyymmdd, right, strike)`
 
@@ -1746,8 +1746,8 @@ Payload-level details:
 
 Strategy-specific behavior:
 
-* `VOLATILITY CORE`: places one leg with double the multiplied source quantity. `Same Strike` keeps the source strike; `1 Strike Far` shifts CE up one strike and PE down one strike.
-* `IMPULSE CORE`: places OTM leg with offset from the StratX Strike Mode dropdown. `Same Strike` uses offset 0; `1 Strike Far` uses offset 1.
+* `VOLATILITY CORE`: places one leg with double the multiplied source quantity and applies the selected strike offset.
+* `IMPULSE CORE` and `PRIME CORE`: apply the same strike offset to the multiplied source quantity.
 * Other strategy names: places the original leg.
 
 ### `placeOrderStratX_BSE(...)`
@@ -1795,8 +1795,8 @@ Payload-level details:
 
 Strategy-specific behavior mirrors NSE for SENSEX options:
 
-* `VOLATILITY CORE`: places one leg with double the multiplied source quantity. `Same Strike` keeps the source strike; `1 Strike Far` shifts CE up one strike and PE down one strike.
-* `IMPULSE CORE`: OTM leg with offset from the StratX Strike Mode dropdown. `Same Strike` uses offset 0; `1 Strike Far` uses offset 1.
+* `VOLATILITY CORE`: places one leg with double the multiplied source quantity and applies the selected strike offset.
+* `IMPULSE CORE` and `PRIME CORE`: apply the same strike offset to the multiplied source quantity.
 * Other strategy names: original leg.
 
 ## StratX Orderbook Retry
