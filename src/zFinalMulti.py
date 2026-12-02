@@ -2,6 +2,7 @@ import importlib
 from src.utils import Helper as H
 from src import helperGS as HG
 from src.stratx.source_positions import SourcePositions
+from src.utils.broker_helpers import STRIKE_OFFSETS
 import credentials as cre
 
 import datetime
@@ -70,10 +71,14 @@ if BROKER == "STRATX":
     cre.optionInstrumentPath = local_instrument_path
 
 # Initialize the selected broker
+strike_mode = globals().get("started_strike_mode") or "Same Strike"
+strike_offset = STRIKE_OFFSETS[strike_mode]
 if BROKER == "GREEK":
-    brokerObj = HG.greeksoft()
+    H.printt(f"GREEK_STRIKE_MODE | mode={strike_mode} | offset={strike_offset}")
+    brokerObj = HG.greeksoft(strike_offset=strike_offset)
 elif BROKER == "STRATX":
-    brokerObj = HG.StratX()
+    H.printt(f"STRATX_STRIKE_MODE | mode={strike_mode} | offset={strike_offset} | strategy={str(cre.strategy_name).strip().upper()}")
+    brokerObj = HG.StratX(strike_offset=strike_offset)
     brokerObj.stratx_reconciliation_enabled = STRATX_RECONCILIATION_ENABLED
 else:
     raise ValueError("Invalid broker name in credentials.py")
@@ -403,6 +408,9 @@ def nse_worker():
             # ---- Order placement ----
             if BROKER == "GREEK":
                 dt = brokerObj.getData(t)
+                if dt is None:
+                    NSE_QUEUE.task_done()
+                    continue
                 execute_with_retry(
                         brokerObj.placeOrder,
                         [dt.GreekToken, side, dt.Symbol, int(qty/dt.LotSize), qty, dt, str(t[23]).strip()],
@@ -470,6 +478,9 @@ def bse_worker():
             # ---- Order placement ----
             if BROKER == "GREEK":
                 dt = brokerObj.getDataBSE(t[4])
+                if dt is None:
+                    BSE_QUEUE.task_done()
+                    continue
                 execute_with_retry(
                         brokerObj.placeOrderBSE,
                         [dt.GreekToken, 'Buy' if side_flag=='B' else 'Sell', dt.Symbol, int(qty/dt.LotSize), qty, dt, str(t[16]).strip()],

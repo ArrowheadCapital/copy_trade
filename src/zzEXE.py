@@ -49,15 +49,11 @@ import credentials as cre
 importlib.reload(cre)
 
 from src import heading as hed
+from src.utils.broker_helpers import STRIKE_OFFSETS
 
 data = hed.data
 copy_trade_paused = threading.Event()
-stratx_started_strike_mode = None
-STRATX_STRIKE_MODES = {
-    "Same Strike": ("NON_EXPIRY", 0),
-    "1 Strike Far": ("EXPIRY", 1),
-    "1 Strike Near": ("ITM", -1),
-}
+started_strike_mode = None
 STRATX_NET_LIMIT_NAMES = (
     "NIFTY_CE_POS_NET",
     "NIFTY_CE_NEG_NET",
@@ -85,6 +81,7 @@ ERROR_EXACT_PREFIXES = {
     "GREEK_ORDERBOOK_RETRY_SKIP",
     "GREEK_ORDERBOOK_RETRY_ENQUEUE",
     "GREEK_PRICE_FALLBACK",
+    "GREEK_STRIKE_CONTRACT_MISSING",
     "ORDERID SAVING SKIP",
     "QUEUE LOAD",
     "RATE LIMIT HIT",
@@ -192,24 +189,21 @@ def get_start_config_errors():
     return errors
 
 def run_algo():
-    global stratx_started_strike_mode
+    global started_strike_mode
     config_errors = get_start_config_errors()
     if config_errors:
         messagebox.showerror("Configuration Error", "Please fix these settings in credentials.py:\n\n" + "\n".join(config_errors), parent=root)
         return
 
     algo_button.config(state='disabled')
-    if cre.broker.upper() == "STRATX":
-        stratx_started_strike_mode = stratx_expiry_var.get()
-        mode, _ = STRATX_STRIKE_MODES[stratx_started_strike_mode]
-        os.environ["STRATX_EXPIRY_MODE"] = mode
-        print(f"[INFO] StratX strike mode: {stratx_started_strike_mode}")
+    if cre.broker.upper() in ("STRATX", "GREEK"):
+        started_strike_mode = strike_mode_var.get()
     thread = threading.Thread(target=exec_script, args=('src/zFinalMulti.py', on_algo_complete))
     thread.start()
 
 def on_algo_complete():
-    global stratx_started_strike_mode
-    stratx_started_strike_mode = None
+    global started_strike_mode
+    started_strike_mode = None
     algo_button.config(state='normal')
 
 def get_config_info():
@@ -224,10 +218,11 @@ def get_config_info():
         net_client_id = str(getattr(cre, "STRATX_NET_CLIENT_ID", "") or "").strip() or "Missing"
         lines.append(f"Net Client ID: {net_client_id}")
 
-        if str(cre.strategy_name).strip().upper() in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE"):
-            strike_mode = stratx_started_strike_mode or stratx_expiry_var.get()
-            _, offset = STRATX_STRIKE_MODES[strike_mode]
-            lines.append(f"Strike Offset: {offset} ({strike_mode})")
+    if broker_name == "GREEK" or (
+        broker_name == "STRATX" and str(cre.strategy_name).strip().upper() in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE")
+    ):
+        strike_mode = started_strike_mode or strike_mode_var.get()
+        lines.append(f"Strike Offset: {STRIKE_OFFSETS[strike_mode]} ({strike_mode})")
 
     def net_range(bucket):
         try:
@@ -542,20 +537,20 @@ def process_gui_log_queue():
 button_frame = ttk.Frame(logs_card)
 button_frame.grid(row=1, column=0, pady=10)
 
-stratx_expiry_var = tk.StringVar(value="Same Strike")
+strike_mode_var = tk.StringVar(value="Same Strike")
 action_column = 0
-if cre.broker.upper() == "STRATX":
-    expiry_label = ttk.Label(button_frame, text="Strike Mode")
-    expiry_label.grid(row=0, column=0, padx=(4, 2), pady=4)
+if cre.broker.upper() in ("STRATX", "GREEK"):
+    strike_mode_label = ttk.Label(button_frame, text="Strike Mode")
+    strike_mode_label.grid(row=0, column=0, padx=(4, 2), pady=4)
 
-    expiry_dropdown = ttk.Combobox(
+    strike_mode_dropdown = ttk.Combobox(
         button_frame,
-        textvariable=stratx_expiry_var,
-        values=tuple(STRATX_STRIKE_MODES),
+        textvariable=strike_mode_var,
+        values=tuple(STRIKE_OFFSETS),
         state="readonly",
-        width=max(map(len, STRATX_STRIKE_MODES))
+        width=max(map(len, STRIKE_OFFSETS))
     )
-    expiry_dropdown.grid(row=0, column=1, padx=(2, 8), pady=4)
+    strike_mode_dropdown.grid(row=0, column=1, padx=(2, 8), pady=4)
     action_column = 2
 
 algo_button = ttk.Button(button_frame, text="Start Algo", command=run_algo, style="Start.TButton")

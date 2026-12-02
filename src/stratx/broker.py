@@ -14,7 +14,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from src.utils.fetch_circuit import get_underlying_ltp
-from src.utils.broker_helpers import printt
+from src.utils.broker_helpers import printt, shift_option_strike
 from src.utils.order_pricing import build_cache_symbol, price_from_avg_ltp_or_fallback
 
 urll = getattr(cre, "urll", None)
@@ -86,11 +86,8 @@ class StratX:
     }
     net_released_roots = set()
 
-    def __init__(self):
-        mode = str(os.getenv("STRATX_EXPIRY_MODE", "NON_EXPIRY")).strip().upper()
-        self.stratx_expiry_mode = mode.replace("-", "_").replace(" ", "_")
-        self.impulse_offset = {"EXPIRY": 1, "ITM": -1}.get(self.stratx_expiry_mode, 0)
-        printt(f"STRATX_EXPIRY_MODE | strategy={str(cre.strategy_name).strip().upper()} | mode={self.stratx_expiry_mode} | otm_offset={self.impulse_offset}")
+    def __init__(self, strike_offset=0):
+        self.impulse_offset = strike_offset
 
     def get_stratx_session(self):
         try:
@@ -1238,24 +1235,7 @@ class StratX:
 
     def get_otm_strike(self, symbol, right, strike, offset):
         try:
-            sym = str(symbol).strip().upper()
-            opt = str(right).strip().upper()
-            base = float(strike)
-            off = int(offset)
-
-            if sym == "NIFTY":
-                step = 50
-            elif sym == "SENSEX":
-                step = 100
-            else:
-                return None
-
-            shift = off * step
-            if opt == "CE":
-                return base + shift
-            if opt == "PE":
-                return base - shift
-            return None
+            return shift_option_strike(symbol, right, strike, offset)
         except Exception as e:
             printt(f"Error in get_otm_strike: {e}")
             return None

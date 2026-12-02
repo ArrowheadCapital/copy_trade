@@ -14,7 +14,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from urllib3.connection import HTTPConnection
-from src.utils.broker_helpers import createLogFile, printt, saveInLogFile
+from src.utils.broker_helpers import createLogFile, printt, saveInLogFile, shift_option_strike
 from src.utils.order_pricing import build_cache_symbol, price_from_avg_ltp_or_fallback
 from src.greeksoft.position_sync import GreekPositionSync
 
@@ -126,7 +126,7 @@ class greeksoft:
     greek_net_state_save_interval = 1
     greek_net_buckets = ("NIFTY_CE", "NIFTY_PE", "SENSEX_CE", "SENSEX_PE")
 
-    def __init__(self):
+    def __init__(self, strike_offset=0):
         global username
         global pw
         global MAX_GREEK_ORDERS_PER_WINDOW
@@ -152,7 +152,9 @@ class greeksoft:
         self.greek_net_state_saver_started = False
         self.greek_net_position = {bucket: 0 for bucket in self.greek_net_buckets}
         self.greek_net_released_roots = set()
+        self.strike_offset = strike_offset
         self.greek_nse_contract_by_key = {}
+        self.greek_bse_contract_by_key = {}
         self.greek_bse_contract_by_token = {}
         self.position_sync = GreekPositionSync(self)
         initialized = False
@@ -512,6 +514,7 @@ class greeksoft:
             ]
 
             nse_contract_by_key = {}
+            bse_contract_by_key = {}
             bse_contract_by_token = {}
             for row in nse_lookup_df.itertuples(index=False):
                 if row.symbol_key and pd.notna(row.expiry_key) and row.option_type_key and pd.notna(row.strike_value):
@@ -519,8 +522,11 @@ class greeksoft:
             for row in bse_lookup_df.itertuples(index=False):
                 if row.exchange_token_key:
                     bse_contract_by_token[row.exchange_token_key] = row
+                if pd.notna(row.expiry_key) and pd.notna(row.strike_value):
+                    bse_contract_by_key[(row.symbol_key, row.expiry_key, float(row.strike_value), row.option_type_key)] = row
 
             self.greek_nse_contract_by_key = nse_contract_by_key
+            self.greek_bse_contract_by_key = bse_contract_by_key
             self.greek_bse_contract_by_token = bse_contract_by_token
             self.position_sync.master = {
                 (exchange, row.symbol_key, int(float(row.ExchangeToken))): row
@@ -1564,12 +1570,23 @@ class greeksoft:
             return None
 
 
+    def get_shifted_contract(self, exchange, symbol, expiry, strike, option_type):
+        shifted_strike = shift_option_strike(symbol, option_type, strike, self.strike_offset)
+        contracts = self.greek_nse_contract_by_key if exchange == "NSE" else self.greek_bse_contract_by_key
+        contract = contracts.get((symbol, expiry, shifted_strike, option_type))
+        if contract is None:
+            printt(f"GREEK_STRIKE_CONTRACT_MISSING | exchange={exchange} | symbol={symbol} | expiry={expiry} | right={option_type} | source_strike={strike} | target_strike={shifted_strike} | offset={self.strike_offset}")
+        return contract
+
     def getData(self,t):
         try:
             symbol = str(t[3]).strip().replace(" ", "").upper()
             expiry = self.normalize_expiry_yyyymmdd(t[4])
             strike = float(t[5])
             option_type = str(t[6]).strip().replace(" ", "").upper()
+            if self.strike_offset and symbol == "NIFTY" and option_type in ("CE", "PE"):
+                return self.get_shifted_contract("NSE", symbol, expiry, strike, option_type)
+
             cached = self.greek_nse_contract_by_key.get((symbol, expiry, strike, option_type))
             if cached is not None:
                 return cached
@@ -1588,13 +1605,16 @@ class greeksoft:
     def getDataBSE(self,t):
         try:
             exchange_token = str(t).strip()
-            cached = self.greek_bse_contract_by_token.get(exchange_token)
-            if cached is not None:
-                return cached
-
-            filtered_df = self.df
-            filtered_df = filtered_df[filtered_df['ExchangeToken'] == int(t)]
-            return(filtered_df.iloc[0])
+            contract = self.greek_bse_contract_by_token.get(exchange_token)
+            if contract is None:
+                contract = self.df.loc[self.df["ExchangeToken"] == int(t)].iloc[0]
+            if self.strike_offset:
+                symbol = str(contract.Symbol).strip().upper()
+                option_type = str(contract.OptionType).strip().upper()
+                if symbol == "SENSEX" and option_type in ("CE", "PE"):
+                    expiry = getattr(contract, "expiry_key", None) or self.normalize_expiry_yyyymmdd(contract.ExpiryDate)
+                    return self.get_shifted_contract("BSE", symbol, expiry, contract.StrikePrice, option_type)
+            return contract
         except Exception as e:
             printt(f"Error in getDataBSE: {e}")
             return None
