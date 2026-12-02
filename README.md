@@ -1622,7 +1622,7 @@ On a new day, net state resets automatically.
 
 Builds the final StratX JSON payload and submits it asynchronously to the StratX HTTP thread pool.
 
-Before building the payload, StratX checks whether an option order is ITM using the fresh underlying Redis tick:
+Before building the payload, StratX checks whether copied entry quantity is ITM using the fresh underlying Redis tick. It checks the strike after applying the selected offset.
 
 * NIFTY options use `cache:LTP_NIFTY 50`
 * SENSEX/BSX options use `cache:LTP_SENSEX`
@@ -1631,6 +1631,12 @@ Before building the payload, StratX checks whether an option order is ITM using 
 * NIFTY CE/PE is allowed up to two strike steps ITM; anything deeper is skipped
 * SENSEX CE/PE is allowed up to six strike steps ITM; anything deeper is skipped
 * if fresh underlying LTP is unavailable from all Redis sources, the ITM check is skipped and the order continues
+
+The copier tracks source positions from today's CTCL fills in file order, including fills already present at startup and fills skipped due to Pause or the copy delay filter. It uses the configured source ID and strategies, with positions tracked separately for each exact contract. The source position lookup is in memory. The export provides intraday fills, so this calculation starts from zero at the beginning of the day.
+
+Quantity that reduces the source position bypasses only the ITM check. If a fill flips the source position and passes the ITM check, StratX submits the full quantity as one order. If the final strike exceeds the ITM limit, StratX submits only the closing quantity. For example, buying five lots while short three submits five lots within the limit and three lots beyond it. The multiplier and Volatility Core sizing apply as usual.
+
+The closing quantity is saved with the order. If a later orderbook retry exceeds the ITM limit, the retry can submit only that closing quantity. Subsequent retries keep the reduced quantity even if the strike moves back within the limit. If the source history is malformed or an earlier part of the file changes, the copier keeps applying the ITM check until it can verify the history.
 
 Important payload fields:
 
@@ -2011,7 +2017,7 @@ Reconstructs a retry order from the orderbook row:
 * strike,
 * price / initiated price.
 
-Retry quantity is loaded from `order_meta_by_root[root_order_id]["quantity"]`, which is the original quantity this code submitted to StratX before API-side multipliers. It does not fall back to orderbook quantity, because that can multiply the retry quantity a second time.
+A retry uses the original submitted quantity from `order_meta_by_root[root_order_id]["quantity"]`, or the saved quantity for its reference ID if a previous retry was trimmed by the ITM cap. Both quantities are in units before StratX applies client multipliers.
 
 It recalculates price from fresh Redis LTP/avg and circuit data. It does not retry all clients. It passes only the failed `client_ids` for that group.
 

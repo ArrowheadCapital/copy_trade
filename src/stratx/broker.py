@@ -7,6 +7,7 @@ import uuid
 import atexit
 import pandas as pd
 from io import StringIO
+from functools import partial
 import credentials as cre
 import shared_config
 import threading
@@ -623,6 +624,11 @@ class StratX:
             right = str(self.get_orderbook_row_value(row, "right", "")).strip().upper()
             side = str(self.get_orderbook_row_value(row, "buyorsell", "")).strip().upper()
             qty = self.get_orderbook_row_value(row, "quantity", None)
+            reference_id = str(self.get_orderbook_row_value(row, "reference_id", "")).strip()
+            order_meta = self.get_order_meta(root_order_id)
+            if order_meta.get("source_exit_quantity", 0) > 0 or order_meta.get("is_source_exit") is True:
+                qty = order_meta.get("quantity", qty)
+            qty = order_meta.get("limited_retry_quantities", {}).get(reference_id, qty)
 
             bucket = self.get_stratx_net_bucket(symbol, right)
             if not bucket or qty is None:
@@ -1018,7 +1024,7 @@ class StratX:
                 return set()
             return {str(contract_key) for contract_key in unsettled.values() if str(contract_key).strip()}
 
-    def register_reference_root_id(self, future, reference_id):
+    def register_reference_root_id(self, future, reference_id, limited_retry_quantity=None):
         try:
             with StratX.retry_state_lock:
                 root_order_id = StratX.future_root_ids.pop(future, None)
@@ -1028,7 +1034,14 @@ class StratX:
                     return
 
                 reference_map = StratX.retry_state.setdefault("reference_id_to_root_id", {})
-                reference_map[str(reference_id)] = root_order_id
+                reference_key = str(reference_id).strip()
+                reference_map[reference_key] = root_order_id
+                if limited_retry_quantity is not None:
+                    order_meta = StratX.retry_state["order_meta_by_root"][root_order_id]
+                    order_meta["limited_retry_quantities"] = {
+                        **order_meta.get("limited_retry_quantities", {}),
+                        reference_key: limited_retry_quantity,
+                    }
                 self.get_retry_root_state(root_order_id)
                 StratX.retry_state_dirty = True
 
@@ -1434,10 +1447,10 @@ class StratX:
             raise RuntimeError(f"StratX order request failed | sym={order_info.get('description') or order_info.get('symbol')} | side={order_info.get('side')} | qty={order_info.get('quantity')} | price={order_info.get('price')} | order_queue={order_queue_ms:.1f}ms | http={http_ms:.1f}ms | error={e}")
 
 
-    def log_stratx_future_result(self, future):
+    def log_stratx_future_result(self, future, limited_retry_quantity=None):
         try:
             reference_id = future.result()
-            self.register_reference_root_id(future, reference_id)
+            self.register_reference_root_id(future, reference_id, limited_retry_quantity)
             printt(f"STRATX_FUTURE_DONE | ref_id={reference_id}")
         except Exception as e:
             with StratX.retry_state_lock:
@@ -1703,7 +1716,12 @@ class StratX:
             if not order_meta:
                 raise ValueError(f"Original order metadata missing for root_id={root_order_id}")
 
-            quantity = int(float(order_meta.get("quantity", 0)))
+            reference_id = str(self.get_orderbook_row_value(row, "reference_id", "")).strip()
+            limited_quantity = order_meta.get("limited_retry_quantities", {}).get(reference_id)
+            quantity = int(float(order_meta.get("quantity", 0) if limited_quantity is None else limited_quantity))
+            source_exit_quantity = order_meta.get("source_exit_quantity", 0)
+            if order_meta.get("is_source_exit") is True:
+                source_exit_quantity = quantity
             if quantity <= 0:
                 raise ValueError(f"Invalid original retry quantity for root_id={root_order_id}: {quantity}")
 
@@ -1745,9 +1763,13 @@ class StratX:
             printt(f"STRATX_ORDERBOOK_RETRY_SUBMIT | root_id={root_order_id} | clients={len(client_ids)} | sym={payload_symbol} | side={side} | qty={quantity} | price={price} | description={description} | retry_ref_source={self.get_orderbook_row_value(row, 'reference_id', '')}")
 
             net_meta = None
-            net_client_id = str(getattr(cre, "STRATX_NET_CLIENT_ID", "Y05601")).strip()
-            if net_client_id and net_client_id in [str(client_id).strip() for client_id in client_ids]:
-                net_meta = self.get_net_meta_from_orderbook_row(row)
+            if any(self.is_net_orderbook_client(client_id) for client_id in client_ids):
+                if limited_quantity is not None or source_exit_quantity > 0:
+                    bucket = self.get_stratx_net_bucket(payload_symbol, right)
+                    if bucket:
+                        net_meta = {"bucket": bucket, "signed_qty": self.get_signed_qty(side, quantity)}
+                else:
+                    net_meta = self.get_net_meta_from_orderbook_row(row)
 
             return self.place_stratx_single_order(
                 url,
@@ -1769,6 +1791,8 @@ class StratX:
                 description=description,
                 net_meta=net_meta,
                 source_order_id=order_meta.get("source_order_id", ""),
+                source_exit_quantity=source_exit_quantity,
+                retry_quantity_limited=limited_quantity is not None,
             )
         except Exception as e:
             printt(f"STRATX_ORDERBOOK_RETRY_SUBMIT_FAILED | root_id={root_order_id} | error={e}")
@@ -1876,6 +1900,8 @@ class StratX:
                     if client_id not in group["client_id_set"]:
                         group["client_ids"].append(client_id)
                         group["client_id_set"].add(client_id)
+                    if self.is_net_orderbook_client(client_id):
+                        group["row"] = row
 
                 except Exception as row_error:
                     printt(f"STRATX_ORDERBOOK_RETRY_ROW_ERROR | ref_id={self.get_orderbook_row_value(row, 'reference_id', '')} | client_id={self.get_orderbook_row_value(row, 'client_id', '')} | error={row_error}")
@@ -1912,7 +1938,7 @@ class StratX:
         except Exception as e:
             printt(f"Error in retry_failed_orderbook_orders: {e}")
 
-    def place_stratx_single_order(self, url, strategy_name, symbol, strike, expiry, side, quantity, price, exchange, segment, right, freez, lot_size=None, csv_read_ts=None, timing_ctx=None, root_order_id=None, client_ids=None, description=None, net_meta=None, reconciliation_key=None, source_order_id=""):
+    def place_stratx_single_order(self, url, strategy_name, symbol, strike, expiry, side, quantity, price, exchange, segment, right, freez, lot_size=None, csv_read_ts=None, timing_ctx=None, root_order_id=None, client_ids=None, description=None, net_meta=None, reconciliation_key=None, source_order_id="", *, source_exit_quantity=0, retry_quantity_limited=False):
         try:
             if reconciliation_key and not self.is_stratx_reconciliation_enabled():
                 return []
@@ -1923,8 +1949,19 @@ class StratX:
             if timing_ctx is not None:
                 timing_ctx["single_order_enter_ts"] = single_order_entry_ts
 
-            if self.should_skip_itm_order(symbol, right, strike):
-                return []
+            exit_quantity = min(max(0, int(source_exit_quantity)), max(0, quantity))
+            if is_new_root_order and 0 < exit_quantity < quantity:
+                exit_quantity = self.floor_to_lot_size(exit_quantity, lot_size)
+
+            dropped_retry_quantity = 0
+            if (not exit_quantity or exit_quantity < quantity) and self.should_skip_itm_order(symbol, right, strike):
+                if not exit_quantity:
+                    return []
+                printt(f"STRATX_ITM_ENTRY_SKIPPED | sym={symbol} | strike={strike} | entry_qty={quantity - exit_quantity} | exit_qty={exit_quantity}")
+                if not is_new_root_order:
+                    dropped_retry_quantity = quantity - exit_quantity
+                    retry_quantity_limited = True
+                quantity = exit_quantity
 
             if is_new_root_order:
                 net_allowed, adjusted_quantity, reserved_net_meta = self.reserve_stratx_net(symbol, right, side, quantity, lot_size)
@@ -1996,6 +2033,7 @@ class StratX:
                 "strategy_name": strategy_name,
                 "description": description,
                 "source_order_id": str(source_order_id).strip(),
+                "source_exit_quantity": min(exit_quantity, quantity),
             }
             if reconciliation_key:
                 order_meta["reconciliation_key"] = str(reconciliation_key)
@@ -2028,6 +2066,12 @@ class StratX:
                 order_info,
             )
 
+            if dropped_retry_quantity and net_meta:
+                self.rollback_stratx_net_meta(
+                    {"bucket": net_meta["bucket"], "signed_qty": self.get_signed_qty(side, dropped_retry_quantity)},
+                    "itm_retry_entry_skipped",
+                )
+                net_meta = {**net_meta, "signed_qty": self.get_signed_qty(side, quantity)}
             self.register_future_root_id(future, root_order_id, net_meta)
             if reconciliation_key:
                 reconciliation_manager = getattr(self, "reconciliation_manager", None)
@@ -2037,7 +2081,10 @@ class StratX:
                     except Exception as reconciliation_error:
                         printt(f"STRATX_RECON_SUBMIT_STATE_FAILED | root_id={root_order_id} | error={reconciliation_error}")
 
-            future.add_done_callback(self.log_stratx_future_result)
+            callback = self.log_stratx_future_result
+            if retry_quantity_limited:
+                callback = partial(callback, limited_retry_quantity=quantity)
+            future.add_done_callback(callback)
             submitted_future = True
 
             if csv_read_ts is not None:
@@ -2083,7 +2130,7 @@ class StratX:
             return []
 
 
-    def placeOrderStratX_NSE(self, name, side, trade, csv_read_ts=None, timing_ctx=None, strategy_name=getattr(cre, "strategy_name", None)):
+    def placeOrderStratX_NSE(self, name, side, trade, csv_read_ts=None, timing_ctx=None, strategy_name=getattr(cre, "strategy_name", None), *, source_exit_quantity=0):
         try:
             if timing_ctx is not None:
                 timing_ctx["broker_entry_ts"] = time.perf_counter()
@@ -2158,21 +2205,17 @@ class StratX:
                 segment = "NFO-OPT"
                 strike = float(trade[5])
 
-            iids = []
             strategy_key = str(strategy_name).strip().upper()
             qty = int(trade[14] * multiplier)
+            exit_qty = int(source_exit_quantity * multiplier)
             expiry_yyyymmdd = self.to_yyyymmdd(trade[4])
 
-            if strategy_key == "VOLATILITY CORE" and self.impulse_offset == 0 and right in ("CE", "PE") and strike is not None:
-                vol_qty = qty * 2
-                iids.extend(self.place_stratx_single_order(
-                    url, strategy_name, name, strike, expiry_yyyymmdd, side, vol_qty, price,
-                    "NSEFO", segment, right, freez, lot_size, csv_read_ts, timing_ctx, description=description, source_order_id=source_order_id
-                ))
-
-            elif strategy_key in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE") and right in ("CE", "PE") and strike is not None:
-                if strategy_key == "VOLATILITY CORE":
-                    qty *= 2
+            is_option = right in ("CE", "PE") and strike is not None
+            if is_option and strategy_key == "VOLATILITY CORE":
+                qty *= 2
+                exit_qty *= 2
+            if is_option and (strategy_key in ("IMPULSE CORE", "PRIME CORE")
+                              or (strategy_key == "VOLATILITY CORE" and self.impulse_offset != 0)):
                 otm_strike = self.get_otm_strike(name, right, strike, offset=self.impulse_offset)
                 if otm_strike is None:
                     raise ValueError(f"{strategy_key} NSE: OTM strike is None | symbol={name} right={right} strike={strike}")
@@ -2190,25 +2233,20 @@ class StratX:
                 )
                 if timing_ctx is not None:
                     timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - _otm_price_t0) * 1000)
-                iids.extend(self.place_stratx_single_order(
-                    url, strategy_name, name, otm_strike, expiry_yyyymmdd, side, qty, otm_price,
-                    "NSEFO", "NFO-OPT", right, freez, lot_size, csv_read_ts, timing_ctx, description=otm_description, source_order_id=source_order_id
-                ))
+                strike, price, description = otm_strike, otm_price, otm_description
 
-            else:
-                iids.extend(self.place_stratx_single_order(
-                    url, strategy_name, name, strike, expiry_yyyymmdd, side, qty, price,
-                    "NSEFO", segment, right, freez, lot_size, csv_read_ts, timing_ctx, description=description, source_order_id=source_order_id
-                ))
-
-            return iids
+            return self.place_stratx_single_order(
+                url, strategy_name, name, strike, expiry_yyyymmdd, side, qty, price, "NSEFO", segment,
+                right, freez, lot_size, csv_read_ts, timing_ctx, description=description,
+                source_order_id=source_order_id, source_exit_quantity=exit_qty,
+            )
 
         except Exception as e:
             printt(f"Error placing StratX NSE order: {e}")
             return []
 
 
-    def placeOrderStratX_BSE(self, name, side, trade, csv_read_ts=None, timing_ctx=None, strategy_name=getattr(cre, "strategy_name", None)):
+    def placeOrderStratX_BSE(self, name, side, trade, csv_read_ts=None, timing_ctx=None, strategy_name=getattr(cre, "strategy_name", None), *, source_exit_quantity=0):
         try:
             if timing_ctx is not None:
                 timing_ctx["broker_entry_ts"] = time.perf_counter()
@@ -2260,8 +2298,6 @@ class StratX:
                 timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - _t0) * 1000)
             # price = 0
 
-            iids = []
-
             # Decide segment based on instrument type
             if right == "FUT":
                 segment = "BFO-FUT"
@@ -2270,17 +2306,14 @@ class StratX:
 
             strategy_key = str(strategy_name).strip().upper()
             qty = int(trade[7] * multiplier)
+            exit_qty = int(source_exit_quantity * multiplier)
 
-            if strategy_key == "VOLATILITY CORE" and self.impulse_offset == 0 and symbol == "SENSEX" and right in ("CE", "PE") and strike is not None:
-                vol_qty = qty * 2
-                iids.extend(self.place_stratx_single_order(
-                    url, strategy_name, name, strike, expiry, side, vol_qty, price,
-                    "BSEFO", segment, right, freez, lot_size, csv_read_ts, timing_ctx, description=description, source_order_id=source_order_id
-                ))
-
-            elif strategy_key in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE") and symbol == "SENSEX" and right in ("CE", "PE") and strike is not None:
-                if strategy_key == "VOLATILITY CORE":
-                    qty *= 2
+            is_sensex_option = symbol == "SENSEX" and right in ("CE", "PE") and strike is not None
+            if is_sensex_option and strategy_key == "VOLATILITY CORE":
+                qty *= 2
+                exit_qty *= 2
+            if is_sensex_option and (strategy_key in ("IMPULSE CORE", "PRIME CORE")
+                                     or (strategy_key == "VOLATILITY CORE" and self.impulse_offset != 0)):
                 otm_strike = self.get_otm_strike(symbol, right, strike, offset=self.impulse_offset)
                 if otm_strike is None:
                     raise ValueError(f"{strategy_key} BSE: OTM strike is None | symbol={symbol} right={right} strike={strike}")
@@ -2298,18 +2331,13 @@ class StratX:
                 )
                 if timing_ctx is not None:
                     timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - _otm_price_t0) * 1000)
-                iids.extend(self.place_stratx_single_order(
-                    url, strategy_name, name, otm_strike, expiry, side, qty, otm_price,
-                    "BSEFO", "BFO-OPT", right, freez, lot_size, csv_read_ts, timing_ctx, description=otm_description, source_order_id=source_order_id
-                ))
+                strike, price, description = otm_strike, otm_price, otm_description
 
-            else:
-                iids.extend(self.place_stratx_single_order(
-                    url, strategy_name, name, strike, expiry, side, qty, price,
-                    "BSEFO", segment, right, freez, lot_size, csv_read_ts, timing_ctx, description=description, source_order_id=source_order_id
-                ))
-
-            return iids
+            return self.place_stratx_single_order(
+                url, strategy_name, name, strike, expiry, side, qty, price, "BSEFO", segment, right,
+                freez, lot_size, csv_read_ts, timing_ctx, description=description,
+                source_order_id=source_order_id, source_exit_quantity=exit_qty,
+            )
 
         except Exception as e:
             printt(f"Error placing StratX BSE order: {e}")

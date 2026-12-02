@@ -1,6 +1,7 @@
 import importlib
 from src.utils import Helper as H
 from src import helperGS as HG
+from src.stratx.source_positions import SourcePositions
 import credentials as cre
 
 import datetime
@@ -126,10 +127,19 @@ BSE_EXPECTED_HEADER = (
 # DAILY_LOSS_LIMIT = -50000
 
 # ================= HELPER FUNCTIONS =================
-def read_csv_safely(path, sep=',', max_retries=3, skiprows=0, allow_empty=False):
+def read_csv_safely(path, sep=',', max_retries=3, skiprows=0, allow_empty=False, track_bad_lines=False):
     for attempt in range(max_retries):
         try:
-            df = pd.read_csv(path, header=None, engine="python", sep=sep, skiprows=skiprows, on_bad_lines='skip')
+            bad_source_rows = False
+
+            def skip_bad_line(_row):
+                nonlocal bad_source_rows
+                bad_source_rows = True
+
+            df = pd.read_csv(path, header=None, engine="python", sep=sep, skiprows=skiprows,
+                             on_bad_lines=skip_bad_line if track_bad_lines else "skip")
+            if bad_source_rows:
+                df.attrs["bad_source_rows"] = True
             return df if allow_empty or not df.empty else None
         
         except pd.errors.EmptyDataError:
@@ -308,10 +318,10 @@ NSE_QUEUE = Queue(maxsize=4000)
 BSE_QUEUE = Queue(maxsize=4000)
 
 # ================= SELF-TRADE SAFE EXECUTION =================
-def execute_with_retry(place_fn, args, lot_size=None):
+def execute_with_retry(place_fn, args, lot_size=None, **kwargs):
     try:
         for _ in range(1):
-            orders = place_fn(*args)
+            orders = place_fn(*args, **kwargs)
         #     time.sleep(0.5)
 
         #     for o in orders:
@@ -354,7 +364,7 @@ def nse_worker():
             item = NSE_QUEUE.get()
 
             if BROKER == "STRATX":
-                t, csv_read_ts = item
+                t, csv_read_ts, source_exit_quantity = item
                 timing_ctx = {
                     "worker_dequeue_ts": time.perf_counter(),
                 }
@@ -402,7 +412,8 @@ def nse_worker():
                 side_text = 'BUY' if side == 1 else 'SELL'
                 execute_with_retry(
                         brokerObj.placeOrderStratX_NSE,
-                        [symbol, side_text, t, csv_read_ts, timing_ctx]
+                        [symbol, side_text, t, csv_read_ts, timing_ctx],
+                        source_exit_quantity=source_exit_quantity,
                     )
 
             NSE_QUEUE.task_done()
@@ -426,7 +437,7 @@ def bse_worker():
 
             item = BSE_QUEUE.get()
             if BROKER == "STRATX":
-                t, csv_read_ts = item
+                t, csv_read_ts, source_exit_quantity = item
                 timing_ctx = {
                     "worker_dequeue_ts": time.perf_counter(),
                 }
@@ -468,7 +479,8 @@ def bse_worker():
                 side_text = 'BUY' if side_flag == 'B' else 'SELL'
                 execute_with_retry(
                         brokerObj.placeOrderStratX_BSE,
-                        [symbol, side_text, t, csv_read_ts, timing_ctx]
+                        [symbol, side_text, t, csv_read_ts, timing_ctx],
+                        source_exit_quantity=source_exit_quantity,
                     )
 
             BSE_QUEUE.task_done()
@@ -541,6 +553,12 @@ bse_header_valid = None
 nse_waiting_for_today = False
 bse_waiting_for_today = False
 csv_state_lock = threading.Lock()
+if BROKER == "STRATX":
+    source_positions = {
+        exchange: SourcePositions(exchange, COPY_SOURCE_ID, COPY_SOURCE_STRATEGY_NAMES,
+                                  brokerObj.to_yyyymmdd, H.printt)
+        for exchange in ("NSE", "BSE")
+    }
 
 # NSE
 if os.path.exists(csvPathNSE):
@@ -554,6 +572,8 @@ if os.path.exists(csvPathNSE):
             if nse_waiting_for_today:
                 H.printt("NSE source dates are not today or invalid; waiting for today's data")
             else:
+                if BROKER == "STRATX":
+                    source_positions["NSE"].add_fills(df_init, nse_seen)
                 H.printt(f"NSE copy starts from data row {nse_seen}")
         else:
             nse_seen = 0
@@ -572,13 +592,16 @@ if os.path.exists(csvPathBSE):
     try:
         bse_header_valid = validate_source_header(csvPathBSE, "|", BSE_EXPECTED_HEADER, "BSE")
         if bse_header_valid:
-            df_init = pd.read_csv(csvPathBSE, sep="|", header=None, skiprows=1)
+            df_init = pd.read_csv(csvPathBSE, sep="|", header=None, skiprows=1,
+                                  engine="python" if BROKER == "STRATX" else None)
             bse_waiting_for_today = not source_has_today_rows(df_init, "BSE")
             bse_seen = 0 if bse_waiting_for_today else len(df_init)
             last_bse = df_init
             if bse_waiting_for_today:
                 H.printt("BSE source dates are not today or invalid; waiting for today's data")
             else:
+                if BROKER == "STRATX":
+                    source_positions["BSE"].add_fills(df_init, bse_seen)
                 H.printt(f"BSE copy starts from data row {bse_seen}")
         else:
             bse_seen = 0
@@ -625,7 +648,8 @@ def process_nse_csv():
 
         # A successful empty read still consumes this file version. Failed reads
         # remain None and must be retried without advancing the modification time.
-        df = read_csv_safely(csvPathNSE, skiprows=1, allow_empty=BROKER == "GREEK")
+        df = read_csv_safely(csvPathNSE, skiprows=1, allow_empty=BROKER == "GREEK",
+                             track_bad_lines=BROKER == "STRATX")
         if df is None:
             return
 
@@ -641,7 +665,9 @@ def process_nse_csv():
                 H.printt("NSE today's source data is ready; processing from first data row")
             if len(df) <= nse_seen:
                 return
-            new_rows = df.iloc[nse_seen:]
+            first_new_row = nse_seen
+            new_rows = df.iloc[first_new_row:]
+            source_exits = source_positions["NSE"].add_fills(df, first_new_row) if BROKER == "STRATX" else {}
             nse_seen = len(df)
 
         pause_event = globals().get("copy_trade_paused")
@@ -652,7 +678,8 @@ def process_nse_csv():
         new_rows = new_rows.replace(r'^\s+|\s+$', '', regex=True)
 
         allowed_rows = []
-        for row in new_rows.itertuples(index=False, name=None):
+        allowed_exit_quantities = []
+        for index, row in enumerate(new_rows.itertuples(index=False, name=None), first_new_row):
             try:
                 instrument_type = str(row[2]).strip().upper()
                 if instrument_type != "OPTIDX":
@@ -667,6 +694,7 @@ def process_nse_csv():
                 row_dt = datetime.datetime.strptime(str(row[25]).strip(), "%d %b %Y %H:%M:%S")
                 if is_copy_row_allowed(row[27], row[26], row_dt, "NSE"):
                     allowed_rows.append(row)
+                    allowed_exit_quantities.append(source_exits.get(index, 0))
             except Exception as e:
                 H.printt(f"NSE copy filter error | error={e}")
 
@@ -681,6 +709,9 @@ def process_nse_csv():
         combine_key_cols = [exchange_order_id_col, 7, 13]
         agg_map = {col: "first" for col in new_rows.columns}
         agg_map[qty_col] = "sum"
+        if BROKER == "STRATX":
+            new_rows["source_exit_quantity"] = allowed_exit_quantities
+            agg_map["source_exit_quantity"] = "sum"
         
         combined_rows = (
             new_rows.groupby(
@@ -695,7 +726,7 @@ def process_nse_csv():
         
         for row in combined_rows.itertuples(index=False, name=None):
             if BROKER == "STRATX":
-                NSE_QUEUE.put((row, time.perf_counter()))
+                NSE_QUEUE.put((row[:-1], time.perf_counter(), row[-1]))
             else:
                 NSE_QUEUE.put(row)
         
@@ -738,7 +769,8 @@ def process_bse_csv():
                     bse_last_mtime = current_mtime
                 return
 
-        df = read_csv_safely(csvPathBSE, sep="|", skiprows=1, allow_empty=BROKER == "GREEK")
+        df = read_csv_safely(csvPathBSE, sep="|", skiprows=1, allow_empty=BROKER == "GREEK",
+                             track_bad_lines=BROKER == "STRATX")
         if df is None:
             return
 
@@ -754,7 +786,9 @@ def process_bse_csv():
                 H.printt("BSE today's source data is ready; processing from first data row")
             if len(df) <= bse_seen:
                 return
-            new_rows = df.iloc[bse_seen:]
+            first_new_row = bse_seen
+            new_rows = df.iloc[first_new_row:]
+            source_exits = source_positions["BSE"].add_fills(df, first_new_row) if BROKER == "STRATX" else {}
             bse_seen = len(df)
 
         pause_event = globals().get("copy_trade_paused")
@@ -765,7 +799,8 @@ def process_bse_csv():
         new_rows = new_rows.replace(r'^\s+|\s+$', '', regex=True)
 
         allowed_rows = []
-        for row in new_rows.itertuples(index=False, name=None):
+        allowed_exit_quantities = []
+        for index, row in enumerate(new_rows.itertuples(index=False, name=None), first_new_row):
             try:
                 instrument_type = str(row[17]).strip().upper()
                 if "OPT" not in instrument_type:
@@ -783,6 +818,7 @@ def process_bse_csv():
                 )
                 if is_copy_row_allowed(row[-1], row[-2], row_dt, "BSE"):
                     allowed_rows.append(row)
+                    allowed_exit_quantities.append(source_exits.get(index, 0))
             except Exception as e:
                 H.printt(f"BSE copy filter error | error={e}")
 
@@ -797,6 +833,9 @@ def process_bse_csv():
         combine_key_cols = [exchange_order_id_col, 5, 6]
         agg_map = {col: "first" for col in new_rows.columns}
         agg_map[qty_col] = "sum"
+        if BROKER == "STRATX":
+            new_rows["source_exit_quantity"] = allowed_exit_quantities
+            agg_map["source_exit_quantity"] = "sum"
         
         combined_rows = (
             new_rows.groupby(
@@ -811,7 +850,7 @@ def process_bse_csv():
         
         for row in combined_rows.itertuples(index=False, name=None):
             if BROKER == "STRATX":
-                BSE_QUEUE.put((row, time.perf_counter()))
+                BSE_QUEUE.put((row[:-1], time.perf_counter(), row[-1]))
             else:
                 BSE_QUEUE.put(row)
         
