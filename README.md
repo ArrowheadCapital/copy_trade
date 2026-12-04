@@ -100,7 +100,7 @@ The most important settings are:
 | `optionInstrumentPath`                                                                                                                                                    | StratX instrument CSV path, loaded from`OPTION_INSTRUMENT_CSV`in`.env`.                                                                                                                                                                                                                                              |
 | `strategy_name`                                                                                                                                                           | Strategy name sent in StratX payload. Strategy-specific OTM logic also uses this value.                                                                                                                                                                                                                                  |
 | Strike Mode dropdown | Applies to GreekSoft NIFTY/SENSEX copies and to StratX Impulse Core, Volatility Core and Prime Core. `Same Strike` (default) uses offset `0`, `1 Strike Far` uses `+1`, and `1 Strike Near` uses `-1`. |
-| `NIFTY_CE_POS_NET`,`NIFTY_CE_NEG_NET`,`NIFTY_PE_POS_NET`,`NIFTY_PE_NEG_NET`,`SENSEX_CE_POS_NET`,`SENSEX_CE_NEG_NET`,`SENSEX_PE_POS_NET`,`SENSEX_PE_NEG_NET` | Manual StratX net quantity limits. GreekSoft calculates the same types of limits from total margin at startup. BUY increases net toward the positive limit. SELL decreases net toward the negative limit. If full quantity crosses the relevant side limit, the order may be reduced to the maximum valid lot-multiple quantity. |
+| `margin.txt` | StratX reference client's total margin in rupees. Confirm it at **Start Algo** to calculate the session's net quantity limits. GreekSoft uses its margin API or manual pop-up instead. |
 | `STRATX_NET_CLIENT_ID`                                                                                                                                                    | Client id used for StratX orderbook rollback, default`Y05601`.                                                                                                                                                                                                                                                         |
 
 ### Input Files
@@ -1309,7 +1309,7 @@ Notes:
 * `max_orderbook_retries = 2` means each client under a root order gets at most two orderbook-level retries.
 * `instrument_names_to_load = {"NIFTY", "SENSEX"}` means the StratX instrument master is filtered to those names.
 * `net_buckets` keeps only the running net buckets. It should not be split into positive and negative buckets.
-* Positive/negative net limits are config values in `credentials.py`, not separate state keys.
+* Positive and negative net limits come from the confirmed margin at startup and are held in memory for the session.
 
 ### `load_instrument_master()`
 
@@ -1480,14 +1480,7 @@ For a bucket such as:
 NIFTY_CE
 ```
 
-the function reads:
-
-```python
-NIFTY_CE_POS_NET
-NIFTY_CE_NEG_NET
-```
-
-It returns:
+the function returns the session's calculated limits:
 
 ```python
 (pos_limit, neg_limit)
@@ -1853,25 +1846,7 @@ SENSEX_PE
 
 Each bucket has one running net value. BUY adds quantity to the net. SELL subtracts quantity from the net.
 
-The configured positive/negative limits live in `credentials.py`:
-
-```python
-NIFTY_CE_POS_NET = 65
-NIFTY_CE_NEG_NET = 130
-
-NIFTY_PE_POS_NET = 65
-NIFTY_PE_NEG_NET = 130
-
-SENSEX_CE_POS_NET = 20
-SENSEX_CE_NEG_NET = 40
-
-SENSEX_PE_POS_NET = 20
-SENSEX_PE_NEG_NET = 40
-
-STRATX_NET_CLIENT_ID = "Y05601"
-```
-
-For example, this configuration means:
+StratX calculates the session limits from the confirmed total margin in `margin.txt`. For example, one set of bucket ranges might be:
 
 ```text
 NIFTY_CE allowed final net range = -130 to +65
@@ -2148,7 +2123,7 @@ If async logging fails, `fallback_log()` writes directly to stdout and file.
 
 `src/zzEXE.py` creates a small Tkinter GUI.
 
-The heading shows the selected broker, `copy_source_id`, and the destination GreekSoft username or StratX strategy name. Before startup, the GUI requires `copy_source_id` and a list, tuple or set of source strategy names containing at least one nonblank strategy. GreekSoft [calculates its limits from total margin at startup](docs/SETUP.md#8-set-net-quantity-limits-for-either-broker). StratX requires all eight numeric POS/NEG limits and `STRATX_NET_CLIENT_ID`. Configuration errors are shown together before the algo starts.
+The heading shows the selected broker, `copy_source_id`, and the destination GreekSoft username or StratX strategy name. Before startup, the GUI requires `copy_source_id` and a list, tuple or set of source strategy names containing at least one nonblank strategy. Both brokers [calculate their limits from total margin at startup](docs/SETUP.md#8-set-net-quantity-limits-for-either-broker). StratX requires `STRATX_NET_CLIENT_ID` and confirmation of the amount in `margin.txt`. Configuration errors are shown before the algo starts.
 
 The top-right information icon shows broker, copy source, multiplier, and the four configured net ranges for both brokers. For StratX it also shows the net client id and, for Impulse Core, the selected Expiry/Non-Expiry mode and resulting OTM offset. While StratX is running, the popup retains the mode that was used at startup.
 
@@ -2183,7 +2158,7 @@ COPY_ALLOWED_DELAY_SECONDS=120
 OPTION_INSTRUMENT_CSV=C:/path/to/options_instruments.csv
 ```
 
-4. In `credentials.py`, set the broker, source NSE/BSE paths, `copy_source_id`, `source_strategy_names`, multiplier, and destination credentials. For GreekSoft, configure the account's shared token-file path when using shared authentication. For StratX, set the eight manual net limits, `strategy_name`, and `STRATX_NET_CLIENT_ID`.
+4. In `credentials.py`, set the broker, source NSE/BSE paths, `copy_source_id`, `source_strategy_names`, multiplier, and destination credentials. For GreekSoft, configure the account's shared token-file path when using shared authentication. For StratX, set `strategy_name` and `STRATX_NET_CLIENT_ID`, then enter the reference client's total margin in `margin.txt` next to `run.cmd`.
 5. Review freeze quantities and Redis sources in `shared_config.py`. These are read directly by the runtime and should not be duplicated in `credentials.py`. Restart Copy Trade after changing shared settings.
 6. Launch the GUI and review the account configuration before clicking **Start Algo**:
 
@@ -2217,7 +2192,7 @@ Check the dates inside the configured source file, including the year, and check
 
 ### StratX net limit order skipped
 
-Check the relevant bucket range in `credentials.py`.
+Check the relevant bucket range in the startup log or the GUI information panel.
 
 Example:
 

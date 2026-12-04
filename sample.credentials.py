@@ -45,15 +45,5 @@ stratX_url = "STRATX_API_HOST"
 strategy_name = "STRATX_STRATEGY_NAME"
 
 
-# StratX net limits. GreekSoft calculates its limits from total margin at startup.
-NIFTY_CE_POS_NET = 0
-NIFTY_CE_NEG_NET = 0
-NIFTY_PE_POS_NET = 0
-NIFTY_PE_NEG_NET = 0
-SENSEX_CE_POS_NET = 0
-SENSEX_CE_NEG_NET = 0
-SENSEX_PE_POS_NET = 0
-SENSEX_PE_NEG_NET = 0
-
-# StratX client whose traded orders are used for net synchronization.
+# StratX reference client for net synchronization. Enter its total margin in margin.txt.
 STRATX_NET_CLIENT_ID = "STRATX_NET_CLIENT_ID"

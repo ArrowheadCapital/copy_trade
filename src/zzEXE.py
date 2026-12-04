@@ -50,20 +50,12 @@ importlib.reload(cre)
 
 from src import heading as hed
 from src.utils.broker_helpers import STRIKE_OFFSETS
+from src.utils.margin_limits import calculate_margin_net_limits, parse_manual_margin
 
 data = hed.data
 copy_trade_paused = threading.Event()
 started_strike_mode = None
-STRATX_NET_LIMIT_NAMES = (
-    "NIFTY_CE_POS_NET",
-    "NIFTY_CE_NEG_NET",
-    "NIFTY_PE_POS_NET",
-    "NIFTY_PE_NEG_NET",
-    "SENSEX_CE_POS_NET",
-    "SENSEX_CE_NEG_NET",
-    "SENSEX_PE_POS_NET",
-    "SENSEX_PE_NEG_NET",
-)
+started_stratx_margin = None
 
 GUI_LOG_QUEUE = queue.SimpleQueue()
 GUI_LOG_BATCH_SIZE = 500
@@ -180,22 +172,9 @@ def get_start_config_errors():
     if broker_name == "STRATX" and not str(getattr(cre, "STRATX_NET_CLIENT_ID", "") or "").strip():
         errors.append("STRATX_NET_CLIENT_ID is missing or empty")
 
-    if broker_name == "STRATX":
-        for name in STRATX_NET_LIMIT_NAMES:
-            value = getattr(cre, name, None)
-            if value is None or not str(value).strip():
-                errors.append(f"{name} is missing or empty")
-                continue
-            try:
-                int(float(value))
-            except (TypeError, ValueError, OverflowError):
-                errors.append(f"{name} must be numeric")
-
     return errors
 
 def prompt_for_manual_margin(fetch_error):
-    from src.greeksoft.margin import parse_manual_margin
-
     amount = None
     done = threading.Event()
 
@@ -225,27 +204,54 @@ def prompt_for_manual_margin(fetch_error):
     return amount
 
 def run_algo():
-    global started_strike_mode
+    global started_strike_mode, started_stratx_margin
     config_errors = get_start_config_errors()
     if config_errors:
         messagebox.showerror("Configuration Error", "Fix these settings before starting:\n\n" + "\n".join(config_errors), parent=root)
         return
 
+    broker_name = cre.broker.upper()
+    if broker_name == "STRATX":
+        margin_file = Path(repository_root) / "margin.txt"
+        reference_client = str(cre.STRATX_NET_CLIENT_ID).strip()
+        try:
+            total_margin = parse_manual_margin(margin_file.read_text(encoding="utf-8-sig"))
+            margin_crores, net_limits = calculate_margin_net_limits(total_margin)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(
+                "StratX margin unavailable",
+                f"{margin_file}\n\n{error}\n\nEnter the reference client's total margin in rupees, then press Start Algo again.",
+                parent=root,
+            )
+            return
+        if not messagebox.askyesno(
+            "Confirm StratX margin",
+            f"Client: {reference_client}\n"
+            f"Total margin in margin.txt: ₹{total_margin:f}\n"
+            f"Margin used for limits: ₹{margin_crores:.2f} crore\n\n"
+            "Start Algo with these limits?",
+            default=messagebox.NO,
+            parent=root,
+        ):
+            return
+        started_stratx_margin = (reference_client, total_margin, margin_crores, net_limits)
+
     algo_button.config(state='disabled')
-    if cre.broker.upper() in ("STRATX", "GREEK"):
+    if broker_name in ("STRATX", "GREEK"):
         started_strike_mode = strike_mode_var.get()
     thread = threading.Thread(target=exec_script, args=('src/zFinalMulti.py', on_algo_complete))
     thread.start()
 
 def on_algo_complete():
-    global started_strike_mode
+    global started_strike_mode, started_stratx_margin
     started_strike_mode = None
+    started_stratx_margin = None
     algo_button.config(state='normal')
 
 def get_config_info():
     broker_name = cre.broker.upper()
-    active_greek_broker = globals().get("brokerObj") if broker_name == "GREEK" and started_strike_mode else None
-    margin_net_limits = getattr(active_greek_broker, "margin_net_limits", None)
+    active_broker = globals().get("brokerObj") if started_strike_mode else None
+    margin_net_limits = getattr(active_broker, "margin_net_limits", None)
     lines = [
         f"Broker: {broker_name}",
         f"Copy Source ID: {str(getattr(cre, 'copy_source_id', '') or '').strip() or 'Missing'}",
@@ -263,18 +269,12 @@ def get_config_info():
         lines.append(f"Strike Offset: {STRIKE_OFFSETS[strike_mode]} ({strike_mode})")
 
     def net_range(bucket):
-        if margin_net_limits is not None:
-            pos_limit, neg_limit = margin_net_limits[bucket]
-            return f"-{neg_limit} to +{pos_limit}"
-        try:
-            pos_limit = max(int(float(getattr(cre, f"{bucket}_POS_NET"))), 0)
-            neg_limit = max(int(float(getattr(cre, f"{bucket}_NEG_NET"))), 0)
-            return f"-{neg_limit} to +{pos_limit}"
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            return "Missing/invalid"
+        pos_limit, neg_limit = margin_net_limits[bucket]
+        return f"-{neg_limit} to +{pos_limit}"
 
-    if broker_name == "GREEK" and margin_net_limits is None:
-        lines.extend(["", "Net quantity limits are calculated from margin at Start Algo."])
+    if broker_name in ("STRATX", "GREEK") and margin_net_limits is None:
+        source = "margin.txt" if broker_name == "STRATX" else "margin"
+        lines.extend(["", f"Net quantity limits are calculated from {source} at Start Algo."])
     elif broker_name in ("STRATX", "GREEK"):
         lines.extend([
             "",

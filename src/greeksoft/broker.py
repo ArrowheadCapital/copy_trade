@@ -16,8 +16,9 @@ from collections import deque
 from urllib3.connection import HTTPConnection
 from src.utils.broker_helpers import createLogFile, printt, saveInLogFile, shift_option_strike
 from src.utils.order_pricing import build_cache_symbol, price_from_avg_ltp_or_fallback
-from src.greeksoft.margin import calculate_margin_net_limits, fetch_margin_net_limits
+from src.greeksoft.margin import fetch_margin_net_limits
 from src.greeksoft.position_sync import GreekPositionSync
+from src.utils.margin_limits import calculate_margin_net_limits, format_net_limits
 
 urll = getattr(cre, "urll", None)
 username = getattr(cre, "username", None)
@@ -198,8 +199,7 @@ class greeksoft:
                 raise RuntimeError("Manual margin entry cancelled. Copy Trade did not start.") from None
             margin_crores, self.margin_net_limits = calculate_margin_net_limits(total_margin)
             margin_source = "manual"
-        limits_text = " | ".join(f"{bucket}=-{negative} to +{positive}"
-                                 for bucket, (positive, negative) in self.margin_net_limits.items())
+        limits_text = format_net_limits(self.margin_net_limits)
         printt(f"GREEK_MARGIN_NET_LIMITS | margin_source={margin_source} | total_margin_inr={total_margin:f} | margin_crores_used={margin_crores:.2f} | {limits_text}")
 
         self.start_greek_retry_state_saver()

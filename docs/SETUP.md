@@ -144,24 +144,13 @@ STRATX_NET_CLIENT_ID = "Y05601"
 
 Use the destination's actual StratX credentials, API host, and strategy name. Supply the API hostname without `https://`; the code adds it. Keep the sample file's `import os`, `load_dotenv` import, and `load_dotenv()` call so the instrument path is read from `.env`.
 
-`STRATX_NET_CLIENT_ID` identifies the client used for net synchronization. Use `Y05601` for this setup; change it if the deployment uses a different reference client.
+`STRATX_NET_CLIENT_ID` identifies the reference client used for net synchronization and the margin confirmation. Use `Y05601` for this setup, or the reference client's ID for the deployment.
 
 ## 8. Set net quantity limits for either broker
 
-For StratX, set all eight fields in `credentials.py`. The setup values for a **1 crore account** are:
+For StratX, create `margin.txt` next to `run.cmd` in each installation. Enter the total margin in rupees for `STRATX_NET_CLIENT_ID`, for example `48,74,123`. On **Start Algo**, verify the entered and rounded amounts in the confirmation and select **Yes** to continue. **No** stops startup. Missing or invalid input is shown before the algo starts. After confirmation, `STRATX_MARGIN_NET_LIMITS` logs the file amount, the rounded amount in crores, and all eight limits for the session.
 
-```python
-NIFTY_CE_POS_NET = 1000
-NIFTY_CE_NEG_NET = 3770
-NIFTY_PE_POS_NET = 1000
-NIFTY_PE_NEG_NET = 3770
-SENSEX_CE_POS_NET = 340
-SENSEX_CE_NEG_NET = 1300
-SENSEX_PE_POS_NET = 340
-SENSEX_PE_NEG_NET = 1300
-```
-
-Multiply every base value by the account size in crores. The same limit applies separately to CE and PE:
+Both brokers round total margin down to a whole lakh, then scale their shared **1 crore** baseline. The same limit applies separately to CE and PE:
 
 | Limit           | Calculation                        | Example: 50 crore account |
 | --------------- | ---------------------------------- | ------------------------: |
@@ -170,7 +159,7 @@ Multiply every base value by the account size in crores. The same limit applies 
 | SENSEX positive | `340 × account size in crores`  |                     17000 |
 | SENSEX negative | `1300 × account size in crores` |                     65000 |
 
-Values are quantities, not lot counts. Enter both `POS_NET` and `NEG_NET` as non-negative magnitudes. For example, the 1 crore NIFTY limits allow net quantities from `-3770` to `+1000` in each CE/PE bucket. Zero leaves no allowance on that side.
+The computed values are quantities in units. For example, the 1 crore NIFTY limits allow net quantities from `-3770` to `+1000` in each CE/PE bucket. Zero leaves no allowance on that side.
 
 GreekSoft calculates the limits from the destination account's total margin at startup. The copier uses the destination `username` and reuses the token and client code from its normal GreekSoft login. It calls `getSessionId` with the preset request fields to get a portfolio session ID, then calls `MarginDetailRequest` directly. Both requests use `urll` from `credentials.py`, the same host as the other GreekSoft account API calls.
 

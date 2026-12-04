@@ -85,9 +85,10 @@ class StratX:
     }
     net_released_roots = set()
 
-    def __init__(self, strike_offset=0):
+    def __init__(self, strike_offset=0, *, margin_net_limits=None):
         self.impulse_offset = strike_offset
         self.multiplier = getattr(cre, "multiplier", None)
+        self.margin_net_limits = margin_net_limits
 
     def get_stratx_session(self):
         try:
@@ -202,6 +203,9 @@ class StratX:
         return None
 
     def get_stratx_net_limit(self, bucket):
+        if self.margin_net_limits is not None:
+            return self.margin_net_limits.get(bucket, (0, 0))
+
         try:
             pos_limit = int(float(getattr(cre, f"{bucket}_POS_NET")))
         except Exception:
