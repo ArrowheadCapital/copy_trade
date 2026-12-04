@@ -229,6 +229,8 @@ multiplier = 1
 
 Both broker paths multiply copied quantity by `multiplier`.
 
+For a StratX Volatility Core deployment that previously used `multiplier = 1`, set `multiplier = 2` when updating to this version to preserve its copied quantity.
+
 ### Broker Net Limit Partial Quantity
 
 GreekSoft and StratX net limits are checked per bucket:
@@ -686,7 +688,6 @@ A missing, empty, or unreadable NSE/BSE source file is treated as unavailable fo
 Selected source rows are transformed using the same relevant StratX rules:
 
 * configured quantity multiplier;
-* Volatility Core quantity doubling;
 * Impulse Core strike offset;
 * BSE exchange-instrument lookup;
 * existing expiry and symbol normalization;
@@ -1638,7 +1639,7 @@ Before building the payload, StratX checks whether copied entry quantity is ITM 
 
 The copier tracks source positions from today's CTCL fills in file order, including fills already present at startup and fills skipped due to Pause or the copy delay filter. It uses the configured source ID and strategies, with positions tracked separately for each exact contract. The source position lookup is in memory. The export provides intraday fills, so this calculation starts from zero at the beginning of the day.
 
-Quantity that reduces the source position bypasses only the ITM check. If a fill flips the source position and passes the ITM check, StratX submits the full quantity as one order. If the final strike exceeds the ITM limit, StratX submits only the closing quantity. For example, buying five lots while short three submits five lots within the limit and three lots beyond it. The multiplier and Volatility Core sizing apply as usual.
+Quantity that reduces the source position bypasses only the ITM check. If a fill flips the source position and passes the ITM check, StratX submits the full quantity as one order. If the final strike exceeds the ITM limit, StratX submits only the closing quantity. For example, buying five lots while short three submits five lots within the limit and three lots beyond it. The configured multiplier scales both quantities.
 
 The closing quantity is saved with the order. If a later orderbook retry exceeds the ITM limit, the retry can submit only that closing quantity. Subsequent retries keep the reduced quantity even if the strike moves back within the limit. If the source history is malformed or an earlier part of the file changes, the copier keeps applying the ITM check until it can verify the history.
 
@@ -1756,7 +1757,7 @@ Payload-level details:
 
 Strategy-specific behavior:
 
-* `VOLATILITY CORE`: places one leg with double the multiplied source quantity and applies the selected strike offset.
+* `VOLATILITY CORE`: places one leg with the multiplied source quantity and applies the selected strike offset.
 * `IMPULSE CORE` and `PRIME CORE`: apply the same strike offset to the multiplied source quantity.
 * Other strategy names: places the original leg.
 
@@ -1805,7 +1806,7 @@ Payload-level details:
 
 Strategy-specific behavior mirrors NSE for SENSEX options:
 
-* `VOLATILITY CORE`: places one leg with double the multiplied source quantity and applies the selected strike offset.
+* `VOLATILITY CORE`: places one leg with the multiplied source quantity and applies the selected strike offset.
 * `IMPULSE CORE` and `PRIME CORE`: apply the same strike offset to the multiplied source quantity.
 * Other strategy names: original leg.
 

@@ -20,7 +20,6 @@ from src.utils.order_pricing import build_cache_symbol, price_from_avg_ltp_or_fa
 urll = getattr(cre, "urll", None)
 username = getattr(cre, "username", None)
 pw = getattr(cre, "pw", None)
-multiplier = getattr(cre, "multiplier", None)
 authurl = getattr(cre, "authurl", None)
 
 niftyFreeze = shared_config.niftyFreeze
@@ -88,6 +87,7 @@ class StratX:
 
     def __init__(self, strike_offset=0):
         self.impulse_offset = strike_offset
+        self.multiplier = getattr(cre, "multiplier", None)
 
     def get_stratx_session(self):
         try:
@@ -2186,14 +2186,11 @@ class StratX:
                 strike = float(trade[5])
 
             strategy_key = str(strategy_name).strip().upper()
-            qty = int(trade[14] * multiplier)
-            exit_qty = int(source_exit_quantity * multiplier)
+            qty = int(trade[14] * self.multiplier)
+            exit_qty = int(source_exit_quantity * self.multiplier)
             expiry_yyyymmdd = self.to_yyyymmdd(trade[4])
 
             is_option = right in ("CE", "PE") and strike is not None
-            if is_option and strategy_key == "VOLATILITY CORE":
-                qty *= 2
-                exit_qty *= 2
             if is_option and (strategy_key in ("IMPULSE CORE", "PRIME CORE")
                               or (strategy_key == "VOLATILITY CORE" and self.impulse_offset != 0)):
                 otm_strike = self.get_otm_strike(name, right, strike, offset=self.impulse_offset)
@@ -2285,13 +2282,10 @@ class StratX:
                 segment = "BFO-OPT"
 
             strategy_key = str(strategy_name).strip().upper()
-            qty = int(trade[7] * multiplier)
-            exit_qty = int(source_exit_quantity * multiplier)
+            qty = int(trade[7] * self.multiplier)
+            exit_qty = int(source_exit_quantity * self.multiplier)
 
             is_sensex_option = symbol == "SENSEX" and right in ("CE", "PE") and strike is not None
-            if is_sensex_option and strategy_key == "VOLATILITY CORE":
-                qty *= 2
-                exit_qty *= 2
             if is_sensex_option and (strategy_key in ("IMPULSE CORE", "PRIME CORE")
                                      or (strategy_key == "VOLATILITY CORE" and self.impulse_offset != 0)):
                 otm_strike = self.get_otm_strike(symbol, right, strike, offset=self.impulse_offset)

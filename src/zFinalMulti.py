@@ -901,7 +901,7 @@ if BROKER == "STRATX" and STRATX_RECONCILIATION_ENABLED:
             bse_path=csvPathBSE,
             copy_source_id=COPY_SOURCE_ID,
             client_id=getattr(cre, "STRATX_NET_CLIENT_ID", "Y05601"),
-            multiplier=getattr(cre, "multiplier", 1),
+            multiplier=brokerObj.multiplier,
             strategy_name=getattr(cre, "strategy_name", ""),
             order_url=f"https://{cre.stratX_url}/api/v1/orders/place-order/",
             is_market_open=is_market_open,

@@ -189,8 +189,6 @@ class StratXReconciliation:
         final_strike = float(strike)
         final_quantity = int(float(quantity) * self.multiplier)
 
-        if strategy_key == "VOLATILITY CORE":
-            final_quantity *= 2
         if strategy_key in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE"):
             final_strike = self.broker.get_otm_strike(symbol, right, final_strike, offset=self.broker.impulse_offset)
 
