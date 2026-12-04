@@ -45,7 +45,7 @@ stratX_url = "STRATX_API_HOST"
 strategy_name = "STRATX_STRATEGY_NAME"
 
 
-# Shared GreekSoft/StratX net limits. Zero is the safe sample default.
+# StratX net limits. GreekSoft calculates its limits from total margin at startup.
 NIFTY_CE_POS_NET = 0
 NIFTY_CE_NEG_NET = 0
 NIFTY_PE_POS_NET = 0

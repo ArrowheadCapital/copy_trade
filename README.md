@@ -99,8 +99,8 @@ The most important settings are:
 | `niftyFreeze`,`bnfFreeze`,`sensexFreeze`,`bankex`,`midcpnifty`,`finnifty`                                                                                       | Freeze quantity limits from `shared_config.py`, used while placing/splitting orders.                                                                                                                                                                                                                                                              |
 | `optionInstrumentPath`                                                                                                                                                    | StratX instrument CSV path, loaded from`OPTION_INSTRUMENT_CSV`in`.env`.                                                                                                                                                                                                                                              |
 | `strategy_name`                                                                                                                                                           | Strategy name sent in StratX payload. Strategy-specific OTM logic also uses this value.                                                                                                                                                                                                                                  |
-| StratX Strike Mode dropdown                                                                                                                                               | StratX Impulse Core and Volatility Core strike mode in the GUI. Default `Same Strike` uses offset `0`; `1 Strike Far` uses offset `1`.                                                                                                                                                                                                            |
-| `NIFTY_CE_POS_NET`,`NIFTY_CE_NEG_NET`,`NIFTY_PE_POS_NET`,`NIFTY_PE_NEG_NET`,`SENSEX_CE_POS_NET`,`SENSEX_CE_NEG_NET`,`SENSEX_PE_POS_NET`,`SENSEX_PE_NEG_NET` | Shared GreekSoft/StratX positive-side and negative-side net quantity limits. BUY increases net toward the positive limit. SELL decreases net toward the negative limit. If full quantity crosses the relevant side limit, the order may be reduced to the maximum valid lot-multiple quantity. |
+| Strike Mode dropdown | Applies to GreekSoft NIFTY/SENSEX copies and to StratX Impulse Core, Volatility Core and Prime Core. `Same Strike` (default) uses offset `0`, `1 Strike Far` uses `+1`, and `1 Strike Near` uses `-1`. |
+| `NIFTY_CE_POS_NET`,`NIFTY_CE_NEG_NET`,`NIFTY_PE_POS_NET`,`NIFTY_PE_NEG_NET`,`SENSEX_CE_POS_NET`,`SENSEX_CE_NEG_NET`,`SENSEX_PE_POS_NET`,`SENSEX_PE_NEG_NET` | Manual StratX net quantity limits. GreekSoft calculates the same types of limits from total margin at startup. BUY increases net toward the positive limit. SELL decreases net toward the negative limit. If full quantity crosses the relevant side limit, the order may be reduced to the maximum valid lot-multiple quantity. |
 | `STRATX_NET_CLIENT_ID`                                                                                                                                                    | Client id used for StratX orderbook rollback, default`Y05601`.                                                                                                                                                                                                                                                         |
 
 ### Input Files
@@ -228,6 +228,8 @@ multiplier = 1
 ```
 
 Both broker paths multiply copied quantity by `multiplier`.
+
+For a StratX Volatility Core deployment that previously used `multiplier = 1`, set `multiplier = 2` when updating to this version to preserve its copied quantity.
 
 ### Broker Net Limit Partial Quantity
 
@@ -686,7 +688,6 @@ A missing, empty, or unreadable NSE/BSE source file is treated as unavailable fo
 Selected source rows are transformed using the same relevant StratX rules:
 
 * configured quantity multiplier;
-* Volatility Core quantity doubling;
 * Impulse Core strike offset;
 * BSE exchange-instrument lookup;
 * existing expiry and symbol normalization;
@@ -1115,7 +1116,7 @@ The orderbook thread overwrites that day's `Trades/trades_YYYYMMDD.csv` with the
 
 ### GreekSoft Net Limit And Synchronization
 
-GreekSoft protects the same four option buckets and uses the same settings in `credentials.py` as StratX:
+GreekSoft calculates net quantity limits for four option buckets from the destination account's total margin at startup:
 
 ```text
 NIFTY_CE
@@ -1200,6 +1201,8 @@ Other `EXCHANGE REJECTED` rows remain non-retryable. For an order mapped to a Gr
 
 GreekSoft manual position reconciliation is available through the separate **Sync Positions** button. **Sync Net** continues to refresh risk buckets only.
 
+Choose the GreekSoft **Strike Mode** before clicking **Start Algo**. The GUI and daily log record the selected mode and offset under `GREEK_STRIKE_MODE`. The setting applies for the session. GreekSoft uses the destination contract's token and price data when copying, and skips a copy if the requested strike is unavailable.
+
 Position Sync uses the existing runtime `is_market_open()` check (09:15–15:40). Its configuration uses named callbacks for copy-queue activity and source-file processing. A short lock protects shared state; a revision counter detects copy activity that starts and finishes while the order book is fetched, without holding a lock across that network request. Sync outcomes, correction submissions, and exception tracebacks use the existing `trade` logger.
 
 Order-book parsing runs once per fresh comparison outside the normal enqueue lock. The retry history scan also runs outside that lock and locks only eligible failed rows while updating retry/pending ownership. Source processing marks ingestion only after its existing file-change check succeeds, with cleanup in `finally`; unchanged polls perform no extra Sync filesystem checks. Before reporting synchronized, Sync rechecks source-file versions and copy activity.
@@ -1207,6 +1210,8 @@ Order-book parsing runs once per fresh comparison outside the normal enqueue loc
 Each manual Sync confirms the same differences on two fresh source/order-book comparisons one second apart. Targets, source-file versions, unresolved contracts, and the copy-activity counter must also match. Normal copying continues during the gap and requests. Copy activity or a changing comparison discards the pair and starts another attempt after processing settles. There are at most three attempts and a 15-second operation budget, including waits between correction children. An in-flight request keeps its existing HTTP timeout, but Sync starts no further corrections after the budget expires. Copy processing already busy on the initial click still rejects Sync immediately. New copy activity during correction placement stops further children; already submitted children remain tracked.
 
 Sync Positions reads the complete current source NSE/BSE AUTOTRD files, applies the configured source ID/strategy filters without the live delay filter, and multiplies the net quantity once. It corrects only NSE NIFTY and BSE SENSEX options, including manual positions in these contracts; stocks, futures, and other options are ignored. The destination source is the GreekSoft order book. Corrections reuse instrument lookup, pricing, IOC validity, freeze splitting, rate limiting, net limits, and the existing retry policy.
+
+Sync Positions applies the active strike offset when mapping source fills to destination contracts. If you restart with a different mode during the day, a later sync can submit corrections to align positions with the newly selected strikes.
 
 Source availability is checked independently for NSE and BSE only during manual Sync. If the source folder is accessible but today's file is missing, blank, header-only, or has no matching supported source trades, Sync reports no file/data and skips that exchange. Missing data is never interpreted as a zero target: the skipped exchange's destination positions, pending records and risk buckets are left untouched by Sync. If neither exchange has source data, no order-book request or correction is made. An inaccessible/missing parent folder, file permission failure, malformed header or incomplete row remains an error and stops Sync. The normal copier retains its existing file handling. A valid history containing matching trades that net to zero is still a valid zero target.
 
@@ -1356,12 +1361,12 @@ It first checks `bse_contract_by_exchange_id`, then falls back to dataframe filt
 
 ### `get_otm_strike(symbol, right, strike, offset)`
 
-Calculates OTM strike:
+Calculates the destination strike from the source strike and a signed offset:
 
 * NIFTY step: 50
 * SENSEX step: 100
 
-For CE, strike increases. For PE, strike decreases.
+A positive offset moves the CE strike up and the PE strike down. A negative offset moves the CE strike down and the PE strike up. The existing ITM check still applies to the resulting strike relative to the live underlying.
 
 ### `get_otm_description(symbol, expiry_yyyymmdd, right, strike)`
 
@@ -1622,7 +1627,7 @@ On a new day, net state resets automatically.
 
 Builds the final StratX JSON payload and submits it asynchronously to the StratX HTTP thread pool.
 
-Before building the payload, StratX checks whether an option order is ITM using the fresh underlying Redis tick:
+Before building the payload, StratX checks whether copied entry quantity is ITM using the fresh underlying Redis tick. It checks the strike after applying the selected offset.
 
 * NIFTY options use `cache:LTP_NIFTY 50`
 * SENSEX/BSX options use `cache:LTP_SENSEX`
@@ -1631,6 +1636,12 @@ Before building the payload, StratX checks whether an option order is ITM using 
 * NIFTY CE/PE is allowed up to two strike steps ITM; anything deeper is skipped
 * SENSEX CE/PE is allowed up to six strike steps ITM; anything deeper is skipped
 * if fresh underlying LTP is unavailable from all Redis sources, the ITM check is skipped and the order continues
+
+The copier tracks source positions from today's CTCL fills in file order, including fills already present at startup and fills skipped due to Pause or the copy delay filter. It uses the configured source ID and strategies, with positions tracked separately for each exact contract. The source position lookup is in memory. The export provides intraday fills, so this calculation starts from zero at the beginning of the day.
+
+Quantity that reduces the source position bypasses only the ITM check. If a fill flips the source position and passes the ITM check, StratX submits the full quantity as one order. If the final strike exceeds the ITM limit, StratX submits only the closing quantity. For example, buying five lots while short three submits five lots within the limit and three lots beyond it. The configured multiplier scales both quantities.
+
+The closing quantity is saved with the order. If a later orderbook retry exceeds the ITM limit, the retry can submit only that closing quantity. Subsequent retries keep the reduced quantity even if the strike moves back within the limit. If the source history is malformed or an earlier part of the file changes, the copier keeps applying the ITM check until it can verify the history.
 
 Important payload fields:
 
@@ -1746,8 +1757,8 @@ Payload-level details:
 
 Strategy-specific behavior:
 
-* `VOLATILITY CORE`: places one leg with double the multiplied source quantity. `Same Strike` keeps the source strike; `1 Strike Far` shifts CE up one strike and PE down one strike.
-* `IMPULSE CORE`: places OTM leg with offset from the StratX Strike Mode dropdown. `Same Strike` uses offset 0; `1 Strike Far` uses offset 1.
+* `VOLATILITY CORE`: places one leg with the multiplied source quantity and applies the selected strike offset.
+* `IMPULSE CORE` and `PRIME CORE`: apply the same strike offset to the multiplied source quantity.
 * Other strategy names: places the original leg.
 
 ### `placeOrderStratX_BSE(...)`
@@ -1795,8 +1806,8 @@ Payload-level details:
 
 Strategy-specific behavior mirrors NSE for SENSEX options:
 
-* `VOLATILITY CORE`: places one leg with double the multiplied source quantity. `Same Strike` keeps the source strike; `1 Strike Far` shifts CE up one strike and PE down one strike.
-* `IMPULSE CORE`: OTM leg with offset from the StratX Strike Mode dropdown. `Same Strike` uses offset 0; `1 Strike Far` uses offset 1.
+* `VOLATILITY CORE`: places one leg with the multiplied source quantity and applies the selected strike offset.
+* `IMPULSE CORE` and `PRIME CORE`: apply the same strike offset to the multiplied source quantity.
 * Other strategy names: original leg.
 
 ## StratX Orderbook Retry
@@ -2011,7 +2022,7 @@ Reconstructs a retry order from the orderbook row:
 * strike,
 * price / initiated price.
 
-Retry quantity is loaded from `order_meta_by_root[root_order_id]["quantity"]`, which is the original quantity this code submitted to StratX before API-side multipliers. It does not fall back to orderbook quantity, because that can multiply the retry quantity a second time.
+A retry uses the original submitted quantity from `order_meta_by_root[root_order_id]["quantity"]`, or the saved quantity for its reference ID if a previous retry was trimmed by the ITM cap. Both quantities are in units before StratX applies client multipliers.
 
 It recalculates price from fresh Redis LTP/avg and circuit data. It does not retry all clients. It passes only the failed `client_ids` for that group.
 
@@ -2137,7 +2148,7 @@ If async logging fails, `fallback_log()` writes directly to stdout and file.
 
 `src/zzEXE.py` creates a small Tkinter GUI.
 
-The heading shows the selected broker, `copy_source_id`, and the destination GreekSoft username or StratX strategy name. Before startup, the GUI requires `copy_source_id`, requires `source_strategy_names` to be a list, tuple or set containing at least one nonblank strategy, validates all eight shared GreekSoft/StratX POS/NEG net limits as present and numeric, and additionally requires `STRATX_NET_CLIENT_ID` for StratX. All detected configuration errors are shown together and the algo is not started until they are corrected.
+The heading shows the selected broker, `copy_source_id`, and the destination GreekSoft username or StratX strategy name. Before startup, the GUI requires `copy_source_id` and a list, tuple or set of source strategy names containing at least one nonblank strategy. GreekSoft [calculates its limits from total margin at startup](docs/SETUP.md#8-set-net-quantity-limits-for-either-broker). StratX requires all eight numeric POS/NEG limits and `STRATX_NET_CLIENT_ID`. Configuration errors are shown together before the algo starts.
 
 The top-right information icon shows broker, copy source, multiplier, and the four configured net ranges for both brokers. For StratX it also shows the net client id and, for Impulse Core, the selected Expiry/Non-Expiry mode and resulting OTM offset. While StratX is running, the popup retains the mode that was used at startup.
 
@@ -2172,7 +2183,7 @@ COPY_ALLOWED_DELAY_SECONDS=120
 OPTION_INSTRUMENT_CSV=C:/path/to/options_instruments.csv
 ```
 
-4. In `credentials.py`, set the broker, source NSE/BSE paths, `copy_source_id`, `source_strategy_names`, multiplier, destination credentials, and all eight positive/negative net limits for either broker. For GreekSoft, configure the account's shared token-file path when using shared authentication. For StratX, also set `strategy_name` and `STRATX_NET_CLIENT_ID`.
+4. In `credentials.py`, set the broker, source NSE/BSE paths, `copy_source_id`, `source_strategy_names`, multiplier, and destination credentials. For GreekSoft, configure the account's shared token-file path when using shared authentication. For StratX, set the eight manual net limits, `strategy_name`, and `STRATX_NET_CLIENT_ID`.
 5. Review freeze quantities and Redis sources in `shared_config.py`. These are read directly by the runtime and should not be duplicated in `credentials.py`. Restart Copy Trade after changing shared settings.
 6. Launch the GUI and review the account configuration before clicking **Start Algo**:
 

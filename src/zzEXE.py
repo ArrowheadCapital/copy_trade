@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 from tkinter.scrolledtext import ScrolledText
 import threading
 import sys
@@ -49,10 +49,11 @@ import credentials as cre
 importlib.reload(cre)
 
 from src import heading as hed
+from src.utils.broker_helpers import STRIKE_OFFSETS
 
 data = hed.data
 copy_trade_paused = threading.Event()
-stratx_started_mode = None
+started_strike_mode = None
 STRATX_NET_LIMIT_NAMES = (
     "NIFTY_CE_POS_NET",
     "NIFTY_CE_NEG_NET",
@@ -80,6 +81,8 @@ ERROR_EXACT_PREFIXES = {
     "GREEK_ORDERBOOK_RETRY_SKIP",
     "GREEK_ORDERBOOK_RETRY_ENQUEUE",
     "GREEK_PRICE_FALLBACK",
+    "GREEK_MARGIN_FETCH_FAILED",
+    "GREEK_STRIKE_CONTRACT_MISSING",
     "ORDERID SAVING SKIP",
     "QUEUE LOAD",
     "RATE LIMIT HIT",
@@ -159,6 +162,7 @@ def exec_script(script_name, on_complete):
 
 def get_start_config_errors():
     errors = []
+    broker_name = cre.broker.upper()
 
     if not str(getattr(cre, "copy_source_id", "") or "").strip():
         errors.append("copy_source_id is missing or empty")
@@ -167,13 +171,16 @@ def get_start_config_errors():
     if not isinstance(source_strategy_names, (list, tuple, set)) or not any(str(name).strip() for name in source_strategy_names):
         errors.append("source_strategy_names must contain at least one strategy")
 
-    if cre.broker.upper() == "GREEK" and not str(getattr(cre, "greek_broker", "") or "").strip():
+    if broker_name == "GREEK" and not str(getattr(cre, "greek_broker", "") or "").strip():
         errors.append('Add greek_broker in credentials.py (for example, greek_broker = "SHAREINDIA")')
 
-    if cre.broker.upper() == "STRATX" and not str(getattr(cre, "STRATX_NET_CLIENT_ID", "") or "").strip():
+    if broker_name == "GREEK" and not str(getattr(cre, "username", "") or "").strip():
+        errors.append("GreekSoft destination username is required for margin-based net limits")
+
+    if broker_name == "STRATX" and not str(getattr(cre, "STRATX_NET_CLIENT_ID", "") or "").strip():
         errors.append("STRATX_NET_CLIENT_ID is missing or empty")
 
-    if cre.broker.upper() in ("STRATX", "GREEK"):
+    if broker_name == "STRATX":
         for name in STRATX_NET_LIMIT_NAMES:
             value = getattr(cre, name, None)
             if value is None or not str(value).strip():
@@ -186,29 +193,59 @@ def get_start_config_errors():
 
     return errors
 
+def prompt_for_manual_margin(fetch_error):
+    from src.greeksoft.margin import parse_manual_margin
+
+    amount = None
+    done = threading.Event()
+
+    def show_dialog():
+        nonlocal amount
+        try:
+            while True:
+                value = simpledialog.askstring(
+                    "GreekSoft margin unavailable",
+                    f"{fetch_error}\n\n"
+                    "Enter the destination account's total margin in rupees, for example 48,74,123.\n"
+                    "Choose OK to continue startup or Cancel to stop.",
+                    parent=root,
+                )
+                if value is None:
+                    return
+                try:
+                    amount = parse_manual_margin(value)
+                    return
+                except ValueError as error:
+                    messagebox.showerror("Invalid margin", str(error), parent=root)
+        finally:
+            done.set()
+
+    root.after(0, show_dialog)
+    done.wait()
+    return amount
+
 def run_algo():
-    global stratx_started_mode
+    global started_strike_mode
     config_errors = get_start_config_errors()
     if config_errors:
-        messagebox.showerror("Configuration Error", "Please fix these settings in credentials.py:\n\n" + "\n".join(config_errors), parent=root)
+        messagebox.showerror("Configuration Error", "Fix these settings before starting:\n\n" + "\n".join(config_errors), parent=root)
         return
 
     algo_button.config(state='disabled')
-    if cre.broker.upper() == "STRATX":
-        selected_mode = "EXPIRY" if stratx_expiry_var.get() == "1 Strike Far" else "NON_EXPIRY"
-        stratx_started_mode = selected_mode
-        os.environ["STRATX_EXPIRY_MODE"] = selected_mode
-        print(f"[INFO] StratX strike mode: {stratx_expiry_var.get()}")
+    if cre.broker.upper() in ("STRATX", "GREEK"):
+        started_strike_mode = strike_mode_var.get()
     thread = threading.Thread(target=exec_script, args=('src/zFinalMulti.py', on_algo_complete))
     thread.start()
 
 def on_algo_complete():
-    global stratx_started_mode
-    stratx_started_mode = None
+    global started_strike_mode
+    started_strike_mode = None
     algo_button.config(state='normal')
 
 def get_config_info():
     broker_name = cre.broker.upper()
+    active_greek_broker = globals().get("brokerObj") if broker_name == "GREEK" and started_strike_mode else None
+    margin_net_limits = getattr(active_greek_broker, "margin_net_limits", None)
     lines = [
         f"Broker: {broker_name}",
         f"Copy Source ID: {str(getattr(cre, 'copy_source_id', '') or '').strip() or 'Missing'}",
@@ -219,12 +256,16 @@ def get_config_info():
         net_client_id = str(getattr(cre, "STRATX_NET_CLIENT_ID", "") or "").strip() or "Missing"
         lines.append(f"Net Client ID: {net_client_id}")
 
-        if str(cre.strategy_name).strip().upper() in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE"):
-            mode = stratx_started_mode or ("EXPIRY" if stratx_expiry_var.get() == "1 Strike Far" else "NON_EXPIRY")
-            offset = 1 if mode == "EXPIRY" else 0
-            lines.append(f"OTM Offset: {offset} ({'1 Strike Far' if offset else 'Same Strike'})")
+    if broker_name == "GREEK" or (
+        broker_name == "STRATX" and str(cre.strategy_name).strip().upper() in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE")
+    ):
+        strike_mode = started_strike_mode or strike_mode_var.get()
+        lines.append(f"Strike Offset: {STRIKE_OFFSETS[strike_mode]} ({strike_mode})")
 
     def net_range(bucket):
+        if margin_net_limits is not None:
+            pos_limit, neg_limit = margin_net_limits[bucket]
+            return f"-{neg_limit} to +{pos_limit}"
         try:
             pos_limit = max(int(float(getattr(cre, f"{bucket}_POS_NET"))), 0)
             neg_limit = max(int(float(getattr(cre, f"{bucket}_NEG_NET"))), 0)
@@ -232,7 +273,9 @@ def get_config_info():
         except (AttributeError, TypeError, ValueError, OverflowError):
             return "Missing/invalid"
 
-    if broker_name in ("STRATX", "GREEK"):
+    if broker_name == "GREEK" and margin_net_limits is None:
+        lines.extend(["", "Net quantity limits are calculated from margin at Start Algo."])
+    elif broker_name in ("STRATX", "GREEK"):
         lines.extend([
             "",
             "Allowed Net Quantity:",
@@ -537,20 +580,20 @@ def process_gui_log_queue():
 button_frame = ttk.Frame(logs_card)
 button_frame.grid(row=1, column=0, pady=10)
 
-stratx_expiry_var = tk.StringVar(value="Same Strike")
+strike_mode_var = tk.StringVar(value="Same Strike")
 action_column = 0
-if cre.broker.upper() == "STRATX":
-    expiry_label = ttk.Label(button_frame, text="Strike Mode")
-    expiry_label.grid(row=0, column=0, padx=(4, 2), pady=4)
+if cre.broker.upper() in ("STRATX", "GREEK"):
+    strike_mode_label = ttk.Label(button_frame, text="Strike Mode")
+    strike_mode_label.grid(row=0, column=0, padx=(4, 2), pady=4)
 
-    expiry_dropdown = ttk.Combobox(
+    strike_mode_dropdown = ttk.Combobox(
         button_frame,
-        textvariable=stratx_expiry_var,
-        values=("Same Strike", "1 Strike Far"),
+        textvariable=strike_mode_var,
+        values=tuple(STRIKE_OFFSETS),
         state="readonly",
-        width=12
+        width=max(map(len, STRIKE_OFFSETS))
     )
-    expiry_dropdown.grid(row=0, column=1, padx=(2, 8), pady=4)
+    strike_mode_dropdown.grid(row=0, column=1, padx=(2, 8), pady=4)
     action_column = 2
 
 algo_button = ttk.Button(button_frame, text="Start Algo", command=run_algo, style="Start.TButton")

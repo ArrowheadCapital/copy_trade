@@ -2,6 +2,19 @@ from src.utils.async_logger import createLogFile as async_create_log_file
 from src.utils.async_logger import printt as async_printt
 
 
+STRIKE_OFFSETS = {"Same Strike": 0, "1 Strike Far": 1, "1 Strike Near": -1}
+OPTION_STRIKE_STEPS = {"NIFTY": 50, "SENSEX": 100}
+
+
+def shift_option_strike(symbol, right, strike, offset):
+    step = OPTION_STRIKE_STEPS.get(str(symbol).strip().upper())
+    option_type = str(right).strip().upper()
+    if step is None or option_type not in ("CE", "PE"):
+        return None
+    shift = int(offset) * step
+    return float(strike) + shift if option_type == "CE" else float(strike) - shift
+
+
 def printt(*args, **kwargs):
     async_printt(*args, **kwargs)
 
