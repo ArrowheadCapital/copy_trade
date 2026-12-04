@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 from tkinter.scrolledtext import ScrolledText
 import threading
 import sys
@@ -81,6 +81,7 @@ ERROR_EXACT_PREFIXES = {
     "GREEK_ORDERBOOK_RETRY_SKIP",
     "GREEK_ORDERBOOK_RETRY_ENQUEUE",
     "GREEK_PRICE_FALLBACK",
+    "GREEK_MARGIN_FETCH_FAILED",
     "GREEK_STRIKE_CONTRACT_MISSING",
     "ORDERID SAVING SKIP",
     "QUEUE LOAD",
@@ -161,6 +162,7 @@ def exec_script(script_name, on_complete):
 
 def get_start_config_errors():
     errors = []
+    broker_name = cre.broker.upper()
 
     if not str(getattr(cre, "copy_source_id", "") or "").strip():
         errors.append("copy_source_id is missing or empty")
@@ -169,13 +171,16 @@ def get_start_config_errors():
     if not isinstance(source_strategy_names, (list, tuple, set)) or not any(str(name).strip() for name in source_strategy_names):
         errors.append("source_strategy_names must contain at least one strategy")
 
-    if cre.broker.upper() == "GREEK" and not str(getattr(cre, "greek_broker", "") or "").strip():
+    if broker_name == "GREEK" and not str(getattr(cre, "greek_broker", "") or "").strip():
         errors.append('Add greek_broker in credentials.py (for example, greek_broker = "SHAREINDIA")')
 
-    if cre.broker.upper() == "STRATX" and not str(getattr(cre, "STRATX_NET_CLIENT_ID", "") or "").strip():
+    if broker_name == "GREEK" and not str(getattr(cre, "username", "") or "").strip():
+        errors.append("GreekSoft destination username is required for margin-based net limits")
+
+    if broker_name == "STRATX" and not str(getattr(cre, "STRATX_NET_CLIENT_ID", "") or "").strip():
         errors.append("STRATX_NET_CLIENT_ID is missing or empty")
 
-    if cre.broker.upper() in ("STRATX", "GREEK"):
+    if broker_name == "STRATX":
         for name in STRATX_NET_LIMIT_NAMES:
             value = getattr(cre, name, None)
             if value is None or not str(value).strip():
@@ -188,11 +193,42 @@ def get_start_config_errors():
 
     return errors
 
+def prompt_for_manual_margin(fetch_error):
+    from src.greeksoft.margin import parse_manual_margin
+
+    amount = None
+    done = threading.Event()
+
+    def show_dialog():
+        nonlocal amount
+        try:
+            while True:
+                value = simpledialog.askstring(
+                    "GreekSoft margin unavailable",
+                    f"{fetch_error}\n\n"
+                    "Enter the destination account's total margin in rupees, for example 48,74,123.\n"
+                    "Choose OK to continue startup or Cancel to stop.",
+                    parent=root,
+                )
+                if value is None:
+                    return
+                try:
+                    amount = parse_manual_margin(value)
+                    return
+                except ValueError as error:
+                    messagebox.showerror("Invalid margin", str(error), parent=root)
+        finally:
+            done.set()
+
+    root.after(0, show_dialog)
+    done.wait()
+    return amount
+
 def run_algo():
     global started_strike_mode
     config_errors = get_start_config_errors()
     if config_errors:
-        messagebox.showerror("Configuration Error", "Please fix these settings in credentials.py:\n\n" + "\n".join(config_errors), parent=root)
+        messagebox.showerror("Configuration Error", "Fix these settings before starting:\n\n" + "\n".join(config_errors), parent=root)
         return
 
     algo_button.config(state='disabled')
@@ -208,6 +244,8 @@ def on_algo_complete():
 
 def get_config_info():
     broker_name = cre.broker.upper()
+    active_greek_broker = globals().get("brokerObj") if broker_name == "GREEK" and started_strike_mode else None
+    margin_net_limits = getattr(active_greek_broker, "margin_net_limits", None)
     lines = [
         f"Broker: {broker_name}",
         f"Copy Source ID: {str(getattr(cre, 'copy_source_id', '') or '').strip() or 'Missing'}",
@@ -225,6 +263,9 @@ def get_config_info():
         lines.append(f"Strike Offset: {STRIKE_OFFSETS[strike_mode]} ({strike_mode})")
 
     def net_range(bucket):
+        if margin_net_limits is not None:
+            pos_limit, neg_limit = margin_net_limits[bucket]
+            return f"-{neg_limit} to +{pos_limit}"
         try:
             pos_limit = max(int(float(getattr(cre, f"{bucket}_POS_NET"))), 0)
             neg_limit = max(int(float(getattr(cre, f"{bucket}_NEG_NET"))), 0)
@@ -232,7 +273,9 @@ def get_config_info():
         except (AttributeError, TypeError, ValueError, OverflowError):
             return "Missing/invalid"
 
-    if broker_name in ("STRATX", "GREEK"):
+    if broker_name == "GREEK" and margin_net_limits is None:
+        lines.extend(["", "Net quantity limits are calculated from margin at Start Algo."])
+    elif broker_name in ("STRATX", "GREEK"):
         lines.extend([
             "",
             "Allowed Net Quantity:",

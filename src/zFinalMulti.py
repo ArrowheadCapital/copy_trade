@@ -75,7 +75,10 @@ strike_mode = globals().get("started_strike_mode") or "Same Strike"
 strike_offset = STRIKE_OFFSETS[strike_mode]
 if BROKER == "GREEK":
     H.printt(f"GREEK_STRIKE_MODE | mode={strike_mode} | offset={strike_offset}")
-    brokerObj = HG.greeksoft(strike_offset=strike_offset)
+    brokerObj = None
+    brokerObj = HG.greeksoft(
+        strike_offset=strike_offset, manual_margin_prompt=globals().get("prompt_for_manual_margin"),
+    )
 elif BROKER == "STRATX":
     H.printt(f"STRATX_STRIKE_MODE | mode={strike_mode} | offset={strike_offset} | strategy={str(cre.strategy_name).strip().upper()}")
     brokerObj = HG.StratX(strike_offset=strike_offset)

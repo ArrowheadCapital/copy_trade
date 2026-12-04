@@ -38,7 +38,7 @@ For either broker:
 
 ## 3. Net quantity limits
 
-Use the following setup values for a **1 crore account**. Apply each limit to both CE and PE.
+Use the following base values for a **1 crore account**. Each limit applies to both CE and PE. GreekSoft scales these automatically from the destination account's total margin at **Start Algo**.
 
 | Limit           | 1 crore account | 50 crore account |
 | --------------- | --------------: | ---------------: |
@@ -47,7 +47,7 @@ Use the following setup values for a **1 crore account**. Apply each limit to bo
 | SENSEX positive |             340 |            17000 |
 | SENSEX negative |            1300 |            65000 |
 
-For another account size, multiply the 1 crore values by the account size in crores. For example, a 50 crore account uses each base value multiplied by `50`. These are net quantities, not lot counts. Enter negative-side limits as positive numbers.
+For StratX, multiply the 1 crore values by the account size in crores and set the limits in `credentials.py`. For example, a 50 crore account uses each base value multiplied by `50`. These values are quantities in units. Enter negative-side limits as positive numbers.
 
 - Set `NIFTY_CE_POS_NET` and `NIFTY_PE_POS_NET` to `1000 × account size in crores`.
 - Set `NIFTY_CE_NEG_NET` and `NIFTY_PE_NEG_NET` to `3770 × account size in crores`.

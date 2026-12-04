@@ -148,7 +148,7 @@ Use the destination's actual StratX credentials, API host, and strategy name. Su
 
 ## 8. Set net quantity limits for either broker
 
-Set all eight fields in `credentials.py` for both GreekSoft and StratX. The setup values for a **1 crore account** are:
+For StratX, set all eight fields in `credentials.py`. The setup values for a **1 crore account** are:
 
 ```python
 NIFTY_CE_POS_NET = 1000
@@ -171,6 +171,12 @@ Multiply every base value by the account size in crores. The same limit applies 
 | SENSEX negative | `1300 × account size in crores` |                     65000 |
 
 Values are quantities, not lot counts. Enter both `POS_NET` and `NEG_NET` as non-negative magnitudes. For example, the 1 crore NIFTY limits allow net quantities from `-3770` to `+1000` in each CE/PE bucket. Zero leaves no allowance on that side.
+
+GreekSoft calculates the limits from the destination account's total margin at startup. The copier uses the destination `username` and reuses the token and client code from its normal GreekSoft login. It calls `getSessionId` with the preset request fields to get a portfolio session ID, then calls `MarginDetailRequest` directly. Both requests use `urll` from `credentials.py`, the same host as the other GreekSoft account API calls.
+
+Each **Start Algo** fetches one margin response with `segment: 0` and `exchange_type: "-1"`. Total margin is `(availFund + collateralVal) × 0.99`. The copier rounds that amount down to the previous whole lakh, then uses it to scale the base limits. It rounds each resulting quantity down to a whole unit. For example, ₹46,76,80,000 is treated as ₹46.76 crore. The GUI information panel shows the active limits, and `GREEK_MARGIN_NET_LIMITS` records the source, total margin, rounded amount in crores, and all eight limits.
+
+If the margin lookup fails after GreekSoft login, the GUI asks for the destination account's total margin in rupees. Enter the final total, such as `48,74,123`. **OK** applies the same rounding and scaling without a further 1% reduction, and startup continues. **Cancel** stops startup before copying begins. The entered amount applies only to that session. Each subsequent **Start Algo** tries the API again.
 
 ## 9. Review Redis sources for either broker
 
