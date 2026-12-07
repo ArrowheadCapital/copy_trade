@@ -482,7 +482,7 @@ Performs basic validation before an order is sent:
 Workers only place orders between:
 
 ```text
-09:15 to 15:40
+09:15 to 15:45
 ```
 
 Outside market hours, workers sleep and do not consume queue rows.
@@ -1203,7 +1203,7 @@ GreekSoft manual position reconciliation is available through the separate **Syn
 
 Choose the GreekSoft **Strike Mode** before clicking **Start Algo**. The GUI and daily log record the selected mode and offset under `GREEK_STRIKE_MODE`. The setting applies for the session. GreekSoft uses the destination contract's token and price data when copying, and skips a copy if the requested strike is unavailable.
 
-Position Sync uses the existing runtime `is_market_open()` check (09:15–15:40). Its configuration uses named callbacks for copy-queue activity and source-file processing. A short lock protects shared state; a revision counter detects copy activity that starts and finishes while the order book is fetched, without holding a lock across that network request. Sync outcomes, correction submissions, and exception tracebacks use the existing `trade` logger.
+Position Sync uses the existing runtime `is_market_open()` check (09:15–15:45). Its configuration uses named callbacks for copy-queue activity and source-file processing. A short lock protects shared state; a revision counter detects copy activity that starts and finishes while the order book is fetched, without holding a lock across that network request. Sync outcomes, correction submissions, and exception tracebacks use the existing `trade` logger.
 
 Order-book parsing runs once per fresh comparison outside the normal enqueue lock. The retry history scan also runs outside that lock and locks only eligible failed rows while updating retry/pending ownership. Source processing marks ingestion only after its existing file-change check succeeds, with cleanup in `finally`; unchanged polls perform no extra Sync filesystem checks. Before reporting synchronized, Sync rechecks source-file versions and copy activity.
 
@@ -2208,7 +2208,7 @@ and confirm the file exists before starting.
 Check market time. Workers sleep outside:
 
 ```text
-09:15 to 15:40
+09:15 to 15:45
 ```
 
 ### Source says it is waiting for today's data
