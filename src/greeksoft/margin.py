@@ -1,19 +1,28 @@
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
+import time
 
 import requests
 
+from src.utils.async_logger import printt
 from src.utils.margin_limits import calculate_margin_net_limits
 
 
 def post_greek_json(base_url, endpoint, session_token, request):
     url = f"{base_url.rstrip('/')}/{endpoint}"
-    try:
-        reply = requests.post(
-            url, json={"request": request}, headers={"Authorization": session_token, "charset": "utf-8"},
-            timeout=10, allow_redirects=False,
-        )
-    except requests.RequestException as error:
-        raise RuntimeError(f"GreekSoft {endpoint} failed ({type(error).__name__})") from None
+    max_attempts = 3 if endpoint == "MarginDetailRequest" else 1
+    for attempt in range(1, max_attempts + 1):
+        try:
+            reply = requests.post(
+                url, json={"request": request}, headers={"Authorization": session_token, "charset": "utf-8"},
+                timeout=10, allow_redirects=False,
+            )
+        except requests.RequestException as error:
+            if attempt < max_attempts and isinstance(error, requests.exceptions.ConnectTimeout):
+                printt(f"GREEK_MARGIN_FETCH_RETRY | endpoint={endpoint} | reason=ConnectTimeout | attempt={attempt + 1}/{max_attempts} | delay_s=1")
+                time.sleep(1)
+                continue
+            raise RuntimeError(f"GreekSoft {endpoint} failed ({type(error).__name__})") from None
+        break
     if reply.status_code != 200:
         raise RuntimeError(f"GreekSoft {endpoint} returned HTTP {reply.status_code}")
 
