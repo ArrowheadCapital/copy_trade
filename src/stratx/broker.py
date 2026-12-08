@@ -2161,25 +2161,6 @@ class StratX:
             source_order_id = str(trade[23]).strip()
             inst_type = str(trade[2]).strip().upper()
 
-            cache_symbol = None
-            if not inst_type.startswith("FUT"):
-                expiry = self.to_ddmmmyy(trade[4])
-                right_tmp = str(trade[6]).strip().upper()
-                strike_tmp = float(trade[5])
-                cache_symbol = build_cache_symbol(name, expiry, strike_tmp, right_tmp)
-
-            _t0 = time.perf_counter()
-            price = price_from_avg_ltp_or_fallback(
-                side=side,
-                tick_size=tick_size,
-                cache_symbol=cache_symbol,
-            )
-            if timing_ctx is not None:
-                timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - _t0) * 1000)
-            # price = 0
-
-            inst_type = str(trade[2]).strip().upper()
-
             if inst_type.startswith("FUT"):
                 right = "FUT"
                 segment = "NFO-FUT"
@@ -2201,20 +2182,20 @@ class StratX:
                 if otm_strike is None:
                     raise ValueError(f"{strategy_key} NSE: OTM strike is None | symbol={name} right={right} strike={strike}")
 
-                expiry_ddmmmyy = self.to_ddmmmyy(trade[4])
-                otm_cache_symbol = build_cache_symbol(name, expiry_ddmmmyy, otm_strike, right)
                 otm_description = self.get_otm_description(name, expiry_yyyymmdd, right, otm_strike)
                 if not otm_description:
                     raise ValueError(f"{strategy_key} NSE: OTM description not found | symbol={name} expiry={expiry_yyyymmdd} right={right} strike={otm_strike}")
-                _otm_price_t0 = time.perf_counter()
-                otm_price = price_from_avg_ltp_or_fallback(
-                    side=side,
-                    tick_size=tick_size,
-                    cache_symbol=otm_cache_symbol,
-                )
-                if timing_ctx is not None:
-                    timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - _otm_price_t0) * 1000)
-                strike, price, description = otm_strike, otm_price, otm_description
+                strike, description = otm_strike, otm_description
+
+            cache_symbol = None
+            if strike is not None:
+                expiry_ddmmmyy = self.to_ddmmmyy(trade[4])
+                cache_symbol = build_cache_symbol(name, expiry_ddmmmyy, strike, right)
+
+            price_start = time.perf_counter()
+            price = price_from_avg_ltp_or_fallback(side=side, tick_size=tick_size, cache_symbol=cache_symbol)
+            if timing_ctx is not None:
+                timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - price_start) * 1000)
 
             return self.place_stratx_single_order(
                 url, strategy_name, name, strike, expiry_yyyymmdd, side, qty, price, "NSEFO", segment,
@@ -2264,21 +2245,6 @@ class StratX:
 
             price = float(trade[8])
 
-            cache_symbol = None
-            if right in ("CE", "PE"):
-                expiry_ddmmmyy = self.to_ddmmmyy(expiry)
-                cache_symbol = build_cache_symbol(symbol, expiry_ddmmmyy, strike, right)
-
-            _t0 = time.perf_counter()
-            price = price_from_avg_ltp_or_fallback(
-                side=side,
-                tick_size=tick_size,
-                cache_symbol=cache_symbol,
-            )
-            if timing_ctx is not None:
-                timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - _t0) * 1000)
-            # price = 0
-
             # Decide segment based on instrument type
             if right == "FUT":
                 segment = "BFO-FUT"
@@ -2296,20 +2262,20 @@ class StratX:
                 if otm_strike is None:
                     raise ValueError(f"{strategy_key} BSE: OTM strike is None | symbol={symbol} right={right} strike={strike}")
 
-                expiry_ddmmmyy = self.to_ddmmmyy(expiry)
-                otm_cache_symbol = build_cache_symbol(symbol, expiry_ddmmmyy, otm_strike, right)
                 otm_description = self.get_otm_description(symbol, expiry, right, otm_strike)
                 if not otm_description:
                     raise ValueError(f"{strategy_key} BSE: OTM description not found | symbol={symbol} expiry={expiry} right={right} strike={otm_strike}")
-                _otm_price_t0 = time.perf_counter()
-                otm_price = price_from_avg_ltp_or_fallback(
-                    side=side,
-                    tick_size=tick_size,
-                    cache_symbol=otm_cache_symbol,
-                )
-                if timing_ctx is not None:
-                    timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - _otm_price_t0) * 1000)
-                strike, price, description = otm_strike, otm_price, otm_description
+                strike, description = otm_strike, otm_description
+
+            cache_symbol = None
+            if right in ("CE", "PE"):
+                expiry_ddmmmyy = self.to_ddmmmyy(expiry)
+                cache_symbol = build_cache_symbol(symbol, expiry_ddmmmyy, strike, right)
+
+            price_start = time.perf_counter()
+            price = price_from_avg_ltp_or_fallback(side=side, tick_size=tick_size, cache_symbol=cache_symbol)
+            if timing_ctx is not None:
+                timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - price_start) * 1000)
 
             return self.place_stratx_single_order(
                 url, strategy_name, name, strike, expiry, side, qty, price, "BSEFO", segment, right,
