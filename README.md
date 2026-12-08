@@ -1430,7 +1430,7 @@ cache:CIRCUIT_NIFTY14JUL2619400CE
 
 If all Redis sources fail for circuit data, circuit clamping is skipped and the calculated price is left unchanged.
 
-After circuit clamping, pricing reads `cache:TER_<CACHE_SYMBOL>`. TER values are cached for 200 milliseconds and used only while their timestamp is not older than 120 seconds. If LTP is outside `TER_low_price` and `TER_high_price`, GreekSoft returns price `0` while StratX keeps the existing circuit-clamped price. Otherwise, the calculated price is clamped to the TER range. Missing or invalid TER data leaves the existing circuit-clamped price unchanged.
+After circuit clamping, pricing reads `cache:TER_<CACHE_SYMBOL>`. TER values are cached locally for 200 milliseconds. A valid TER record can be used regardless of its timestamp age. If LTP is outside `TER_low_price` and `TER_high_price`, GreekSoft returns price `0` while StratX keeps the existing circuit-clamped price. Otherwise, the calculated price is clamped to the TER range. Missing or invalid TER data leaves the existing circuit-clamped price unchanged.
 
 ### `price_from_avg_ltp_or_fallback(...)`
 

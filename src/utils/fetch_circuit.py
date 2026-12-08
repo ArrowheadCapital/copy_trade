@@ -356,14 +356,8 @@ def get_ter_limits(cache_symbol):
                     printt(f"REDIS_TER_FAILED | source={source_name} | key={key} | reason=missing_field")
                     continue
 
-                tick_timestamp = parse_redis_time(ts)
-                if tick_timestamp is None:
+                if parse_redis_time(ts) is None:
                     printt(f"REDIS_TER_FAILED | source={source_name} | key={key} | reason=bad_time")
-                    continue
-
-                age = time.time() - tick_timestamp
-                if age > 120:
-                    printt(f"REDIS_TER_FAILED | source={source_name} | key={key} | reason=stale | age={age:.2f}s")
                     continue
 
                 low_price = float(low_price)
