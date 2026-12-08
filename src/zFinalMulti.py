@@ -3,6 +3,7 @@ from src.utils import Helper as H
 from src import helperGS as HG
 from src.stratx.source_positions import SourcePositions
 from src.utils.broker_helpers import STRIKE_OFFSETS
+from src.utils.margin_limits import format_net_limits
 import credentials as cre
 
 import datetime
@@ -46,6 +47,12 @@ now = datetime.datetime.now().time()
 cutoff = datetime.time(8, 50)
 
 if BROKER == "STRATX":
+    brokerObj = None
+    confirmed_margin = globals().get("started_stratx_margin")
+    if confirmed_margin is None:
+        raise RuntimeError("Start StratX from the Copy Trade window to confirm margin.txt.")
+    if confirmed_margin[0] != str(getattr(cre, "STRATX_NET_CLIENT_ID", "")).strip():
+        raise RuntimeError("The StratX reference client changed. Press Start Algo to confirm its margin.")
     if now < cutoff:
         H.printt("Instrument master updates at 8:50 AM. Exiting to avoid stale contracts.")
         exit()
@@ -81,8 +88,11 @@ if BROKER == "GREEK":
     )
 elif BROKER == "STRATX":
     H.printt(f"STRATX_STRIKE_MODE | mode={strike_mode} | offset={strike_offset} | strategy={str(cre.strategy_name).strip().upper()}")
-    brokerObj = HG.StratX(strike_offset=strike_offset)
+    _, total_margin, margin_crores, net_limits = confirmed_margin
+    brokerObj = HG.StratX(strike_offset=strike_offset, margin_net_limits=net_limits)
     brokerObj.stratx_reconciliation_enabled = STRATX_RECONCILIATION_ENABLED
+    limits_text = format_net_limits(net_limits)
+    H.printt(f"STRATX_MARGIN_NET_LIMITS | margin_source=file | total_margin_inr={total_margin:f} | margin_crores_used={margin_crores:.2f} | {limits_text}")
 else:
     raise ValueError("Invalid broker name in credentials.py")
 
