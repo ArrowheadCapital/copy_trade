@@ -1138,6 +1138,7 @@ class StratX:
                 bse_contract_by_exchange_id = {}
                 option_description_by_key = {}
                 retry_instrument_by_key = {}
+                option_expiries = set()
                 for row in df[[
                     "ExchangeSegment", "ExchangeInstrumentID", "Description", "Name", "UnderlyingIndexName",
                     "underlying_index_name_normalized", "contract_expiration_yyyymmdd",
@@ -1177,15 +1178,14 @@ class StratX:
 
                     if right in ("CE", "PE") and strike is not None and expiry and expiry.lower() != "nan":
                         option_description_by_key[(str(underlying_norm).strip().upper(), expiry, right, strike)] = desc
+                        option_expiries.add((name_symbol, expiry))
 
                 StratX.tick_size_by_name = tick_size_by_name
                 StratX.lot_size_by_name = lot_size_by_name
                 StratX.bse_contract_by_exchange_id = bse_contract_by_exchange_id
                 StratX.option_description_by_key = option_description_by_key
                 StratX.retry_instrument_by_key = retry_instrument_by_key
-                StratX.redis_option_expiries = RedisOptionExpiries(
-                    (symbol, expiry) for symbol, expiry, _, _ in option_description_by_key
-                )
+                StratX.redis_option_expiries = RedisOptionExpiries(option_expiries)
                 StratX.inst_df = df
                 printt(f"Instrument master loaded: {len(df)} rows")
             except Exception as e:
