@@ -4,6 +4,7 @@
 *.log
 !requirements.txt
 credentials.py
+/margin.yaml
 
 __pycache__/
 .env

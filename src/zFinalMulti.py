@@ -50,7 +50,7 @@ if BROKER == "STRATX":
     brokerObj = None
     confirmed_margin = globals().get("started_stratx_margin")
     if confirmed_margin is None:
-        raise RuntimeError("Start StratX from the Copy Trade window to confirm margin.txt.")
+        raise RuntimeError("Start StratX from the Copy Trade window to confirm margin.yaml.")
     if confirmed_margin[0] != str(getattr(cre, "STRATX_NET_CLIENT_ID", "")).strip():
         raise RuntimeError("The StratX reference client changed. Press Start Algo to confirm its margin.")
     if now < cutoff:

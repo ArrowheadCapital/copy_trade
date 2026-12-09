@@ -45,5 +45,5 @@ stratX_url = "STRATX_API_HOST"
 strategy_name = "STRATX_STRATEGY_NAME"
 
 
-# StratX reference client for net synchronization. Enter its total margin in margin.txt.
+# StratX reference client for net synchronization. Enter the margin in rupees in margin.yaml.
 STRATX_NET_CLIENT_ID = "STRATX_NET_CLIENT_ID"

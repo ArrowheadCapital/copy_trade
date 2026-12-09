@@ -148,7 +148,13 @@ Use the destination's actual StratX credentials, API host, and strategy name. Su
 
 ## 8. Set net quantity limits for either broker
 
-For StratX, create `margin.txt` next to `run.cmd` in each installation. Enter the total margin in rupees for `STRATX_NET_CLIENT_ID`, for example `48,74,123`. On **Start Algo**, verify the entered and rounded amounts in the confirmation and select **Yes** to continue. **No** stops startup. Missing or invalid input is shown before the algo starts. After confirmation, `STRATX_MARGIN_NET_LIMITS` logs the file amount, the rounded amount in crores, and all eight limits for the session.
+For StratX, create `margin.yaml` next to `run.cmd` in each installation. Enter just the total margin in rupees for `STRATX_NET_CLIENT_ID`. Underscores between digits are optional.
+
+```yaml
+48_74_123
+```
+
+On **Start Algo**, verify the entered amount, shown with Indian-style commas, and the rounded amount in crores. Select **Yes** to continue or **No** to stop. Missing or invalid input is shown before the algo starts. After confirmation, `STRATX_MARGIN_NET_LIMITS` logs the file amount, the rounded amount in crores, and all eight limits for the session.
 
 Both brokers round total margin down to a whole lakh, then scale their shared **1 crore** baseline. The same limit applies separately to CE and PE:
 

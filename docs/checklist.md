@@ -38,7 +38,7 @@ For either broker:
 
 ## 3. Net quantity limits
 
-Use the following base values for a **1 crore account**. Each limit applies to both CE and PE. GreekSoft scales these from its margin fetch at **Start Algo**. StratX scales them from the confirmed margin in `margin.txt`.
+Use the following base values for a **1 crore account**. Each limit applies to both CE and PE. GreekSoft scales these from its margin fetch at **Start Algo**. StratX scales them from the confirmed margin in `margin.yaml`.
 
 | Limit           | 1 crore account | 50 crore account |
 | --------------- | --------------: | ---------------: |
@@ -47,7 +47,7 @@ Use the following base values for a **1 crore account**. Each limit applies to b
 | SENSEX positive |             340 |            17000 |
 | SENSEX negative |            1300 |            65000 |
 
-For StratX, enter the reference client's total margin in rupees in `margin.txt` next to `run.cmd`. Confirm the amount when you press **Start Algo**, then verify the quantities in the startup log or the GUI information panel.
+For StratX, enter the reference client's margin in rupees in `margin.yaml` next to `run.cmd`. Use a single number such as `100000` or `1_00_000`. Confirm the amount when you press **Start Algo**, then verify the quantities in the startup log or the GUI information panel.
 
 ## 4. Environment and network access
 

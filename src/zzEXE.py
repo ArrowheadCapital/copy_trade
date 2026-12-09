@@ -50,7 +50,7 @@ importlib.reload(cre)
 
 from src import heading as hed
 from src.utils.broker_helpers import STRIKE_OFFSETS
-from src.utils.margin_limits import calculate_margin_net_limits, parse_manual_margin
+from src.utils.margin_limits import calculate_margin_net_limits, format_margin_inr, parse_manual_margin, read_stratx_margin
 
 data = hed.data
 copy_trade_paused = threading.Event()
@@ -212,22 +212,22 @@ def run_algo():
 
     broker_name = cre.broker.upper()
     if broker_name == "STRATX":
-        margin_file = Path(repository_root) / "margin.txt"
+        margin_file = Path(repository_root) / "margin.yaml"
         reference_client = str(cre.STRATX_NET_CLIENT_ID).strip()
         try:
-            total_margin = parse_manual_margin(margin_file.read_text(encoding="utf-8-sig"))
+            total_margin = read_stratx_margin(margin_file)
             margin_crores, net_limits = calculate_margin_net_limits(total_margin)
         except (OSError, ValueError) as error:
             messagebox.showerror(
                 "StratX margin unavailable",
-                f"{margin_file}\n\n{error}\n\nEnter the reference client's total margin in rupees, then press Start Algo again.",
+                f"{margin_file}\n\n{error}\n\nEnter the reference client's margin in rupees, then press Start Algo again.",
                 parent=root,
             )
             return
         if not messagebox.askyesno(
             "Confirm StratX margin",
             f"Client: {reference_client}\n"
-            f"Total margin in margin.txt: ₹{total_margin:f}\n"
+            f"Total margin in margin.yaml: ₹{format_margin_inr(total_margin)}\n"
             f"Margin used for limits: ₹{margin_crores:.2f} crore\n\n"
             "Start Algo with these limits?",
             default=messagebox.NO,
@@ -273,7 +273,7 @@ def get_config_info():
         return f"-{neg_limit} to +{pos_limit}"
 
     if broker_name in ("STRATX", "GREEK") and margin_net_limits is None:
-        source = "margin.txt" if broker_name == "STRATX" else "margin"
+        source = "margin.yaml" if broker_name == "STRATX" else "margin"
         lines.extend(["", f"Net quantity limits are calculated from {source} at Start Algo."])
     elif broker_name in ("STRATX", "GREEK"):
         lines.extend([

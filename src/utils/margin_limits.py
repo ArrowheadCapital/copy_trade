@@ -25,6 +25,24 @@ def parse_manual_margin(value):
     return Decimal(amount.replace(",", ""))
 
 
+def read_stratx_margin(path):
+    text = path.read_text(encoding="utf-8-sig")
+    amount = re.sub(r"(?m)(?:^|[ \t]+)#[^\n]*", "", text).strip()
+    if not re.fullmatch(r"[0-9]+(?:_[0-9]+)*(?:\.[0-9]{1,2})?", amount):
+        raise ValueError("Enter a non-negative rupee amount such as 100000 or 1_00_000.")
+    return Decimal(amount.replace("_", ""))
+
+
+def format_margin_inr(amount):
+    rupees, separator, paise = format(amount, "f").partition(".")
+    groups = [rupees[-3:]]
+    leading_digits = rupees[:-3]
+    while leading_digits:
+        groups.append(leading_digits[-2:])
+        leading_digits = leading_digits[:-2]
+    return ",".join(reversed(groups)) + separator + paise
+
+
 def calculate_margin_net_limits(total_margin):
     if not total_margin.is_finite() or total_margin < 0:
         raise ValueError("Total margin must be finite and non-negative")
