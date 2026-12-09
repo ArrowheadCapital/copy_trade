@@ -185,12 +185,11 @@ class StratXReconciliation:
         return None, False, None
 
     def transform_contract(self, symbol, expiry, strike, right, quantity):
-        strategy_key = self.strategy_name.upper()
         final_strike = float(strike)
         final_quantity = int(float(quantity) * self.multiplier)
 
-        if strategy_key in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE"):
-            final_strike = self.broker.get_otm_strike(symbol, right, final_strike, offset=self.broker.impulse_offset)
+        if self.broker.strike_offset != 0:
+            final_strike = self.broker.get_shifted_strike(symbol, right, final_strike, offset=self.broker.strike_offset)
 
         if final_strike is None or final_quantity <= 0:
             return None, 0

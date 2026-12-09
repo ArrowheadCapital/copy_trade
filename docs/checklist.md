@@ -87,14 +87,14 @@ For a GreekSoft destination such as `TS123`, use that destination account's cred
 
 - Launch Copy Trade using `run.cmd`.
 - Check the heading. The left side is the source account ID. For GreekSoft, the right side is the destination account ID; for StratX, it is the destination strategy name.
-- Open or hover over the information/eye button and verify the source ID, multiplier, and all net quantity limits.
+- Open or hover over the information/eye button and verify the source ID and multiplier. Select the intended **Strike Mode** before starting. In StratX, the selected mode applies to all strategies.
 - Click **Start Algo** and wait for:
 
 ```text
 File watcher started - zero-sleep signal detection active
 ```
 
-- Check the logs for startup errors. Investigate session-token, login, source-header, instrument-file, and Redis errors before treating the setup as ready.
+- Verify the eight net quantity limits in the GUI information panel or startup log. Investigate session-token, login, source-header, instrument-file, and Redis errors before treating the setup as ready.
 - If a header mismatch appears, first confirm **With Strategy Column Name** and **With Header** are ticked in the source CTCL, then restart Copy Trade. If the header issue still appears after restarting, it needs further investigation.
 - If an occasional GreekSoft orderbook request times out and later requests resume normally, that alone does not mean the Copy Trade setup is wrong. Repeated timeouts, order-placement timeouts, or a stopped thread need checking.
 

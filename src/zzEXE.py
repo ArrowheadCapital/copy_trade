@@ -262,9 +262,7 @@ def get_config_info():
         net_client_id = str(getattr(cre, "STRATX_NET_CLIENT_ID", "") or "").strip() or "Missing"
         lines.append(f"Net Client ID: {net_client_id}")
 
-    if broker_name == "GREEK" or (
-        broker_name == "STRATX" and str(cre.strategy_name).strip().upper() in ("IMPULSE CORE", "VOLATILITY CORE", "PRIME CORE")
-    ):
+    if broker_name in ("STRATX", "GREEK"):
         strike_mode = started_strike_mode or strike_mode_var.get()
         lines.append(f"Strike Offset: {STRIKE_OFFSETS[strike_mode]} ({strike_mode})")
 
