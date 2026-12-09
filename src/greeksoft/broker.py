@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from urllib3.connection import HTTPConnection
 from src.utils.broker_helpers import createLogFile, printt, saveInLogFile, shift_option_strike
-from src.utils.order_pricing import build_cache_symbol, price_from_avg_ltp_or_fallback
+from src.utils.order_pricing import RedisOptionExpiries, build_cache_symbol, price_from_avg_ltp_or_fallback
 from src.greeksoft.margin import fetch_margin_net_limits
 from src.greeksoft.position_sync import GreekPositionSync
 from src.utils.margin_limits import calculate_margin_net_limits, format_net_limits
@@ -548,6 +548,11 @@ class greeksoft:
             self.greek_nse_contract_by_key = nse_contract_by_key
             self.greek_bse_contract_by_key = bse_contract_by_key
             self.greek_bse_contract_by_token = bse_contract_by_token
+            self.redis_option_expiries = RedisOptionExpiries(
+                (symbol, expiry)
+                for contracts in (nse_contract_by_key, bse_contract_by_key)
+                for symbol, expiry, _, _ in contracts
+            )
             self.position_sync.master = {
                 (exchange, row.symbol_key, int(float(row.ExchangeToken))): row
                 for exchange, contracts in (("NSE", nse_contract_by_key.values()), ("BSE", bse_contract_by_token.values()))
@@ -1113,6 +1118,9 @@ class greeksoft:
                 float(task.get("tick_size", 0)),
                 cache_symbol,
                 zero_if_ltp_outside_ter=True,
+                redis_expiries=self.redis_option_expiries,
+                underlying=task.get("symbol"),
+                expiry=task.get("expiry"),
             )
             if price <= 0:
                 printt(f"GREEK_PRICE_FALLBACK | root_id={task.get('root_order_id')} | symbol={cache_symbol} | reason=pricing_unavailable")

@@ -1401,6 +1401,8 @@ from Redis and returns:
 
 The LTP payload must contain fresh `payload.Time` and `payload.LTP`; `payload.avg` is optional. If `payload.Time` is more than 5 seconds old, that Redis response is treated as stale and the next Redis source is tried. If all Redis sources fail for LTP, StratX sends price `0` for that leg.
 
+Both brokers use the instrument master to find the two nearest option expiries for NIFTY and for SENSEX, including today's expiry. A destination option later than its index's second expiry returns price `0` without querying Redis for the option price. If fewer than two dates are available for an index, pricing uses the usual Redis lookup.
+
 `get_underlying_ltp(channel)` reads the latest underlying index tick for the StratX ITM check. It reads Redis keys matching:
 
 ```text

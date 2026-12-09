@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from src.utils.fetch_circuit import get_underlying_ltp
 from src.utils.broker_helpers import printt, shift_option_strike
-from src.utils.order_pricing import build_cache_symbol, price_from_avg_ltp_or_fallback
+from src.utils.order_pricing import RedisOptionExpiries, build_cache_symbol, price_from_avg_ltp_or_fallback
 
 urll = getattr(cre, "urll", None)
 username = getattr(cre, "username", None)
@@ -44,6 +44,7 @@ class StratX:
     bse_contract_by_exchange_id = {}
     otm_description_by_key = {}
     retry_instrument_by_key = {}
+    redis_option_expiries = None
     expiry_yyyymmdd_cache = {}
     expiry_ddmmmyy_cache = {}
     expiry_cache_lock = threading.Lock()
@@ -1182,6 +1183,9 @@ class StratX:
                 StratX.bse_contract_by_exchange_id = bse_contract_by_exchange_id
                 StratX.otm_description_by_key = otm_description_by_key
                 StratX.retry_instrument_by_key = retry_instrument_by_key
+                StratX.redis_option_expiries = RedisOptionExpiries(
+                    (symbol, expiry) for symbol, expiry, _, _ in otm_description_by_key
+                )
                 StratX.inst_df = df
                 printt(f"Instrument master loaded: {len(df)} rows")
             except Exception as e:
@@ -1336,6 +1340,9 @@ class StratX:
                 side=side,
                 tick_size=tick_size,
                 cache_symbol=cache_symbol,
+                redis_expiries=self.redis_option_expiries,
+                underlying=pricing_symbol,
+                expiry=self.to_yyyymmdd(expiry),
             )
             order_info["price"] = new_price
             return new_price
@@ -1741,6 +1748,9 @@ class StratX:
                 side=side,
                 tick_size=tick_size,
                 cache_symbol=cache_symbol,
+                redis_expiries=self.redis_option_expiries,
+                underlying=pricing_symbol,
+                expiry=self.to_yyyymmdd(expiry),
             )
             timing_ctx["price_calc_ms"] = (time.perf_counter() - _t0) * 1000
 
@@ -2193,7 +2203,11 @@ class StratX:
                 cache_symbol = build_cache_symbol(name, expiry_ddmmmyy, strike, right)
 
             price_start = time.perf_counter()
-            price = price_from_avg_ltp_or_fallback(side=side, tick_size=tick_size, cache_symbol=cache_symbol)
+            price = price_from_avg_ltp_or_fallback(
+                side=side, tick_size=tick_size, cache_symbol=cache_symbol,
+                redis_expiries=self.redis_option_expiries, underlying=normalized_name,
+                expiry=expiry_yyyymmdd if is_option else None,
+            )
             if timing_ctx is not None:
                 timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - price_start) * 1000)
 
@@ -2273,7 +2287,10 @@ class StratX:
                 cache_symbol = build_cache_symbol(symbol, expiry_ddmmmyy, strike, right)
 
             price_start = time.perf_counter()
-            price = price_from_avg_ltp_or_fallback(side=side, tick_size=tick_size, cache_symbol=cache_symbol)
+            price = price_from_avg_ltp_or_fallback(
+                side=side, tick_size=tick_size, cache_symbol=cache_symbol,
+                redis_expiries=self.redis_option_expiries, underlying=symbol, expiry=expiry,
+            )
             if timing_ctx is not None:
                 timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - price_start) * 1000)
 
