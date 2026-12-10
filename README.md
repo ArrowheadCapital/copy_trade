@@ -53,6 +53,8 @@ The folders use Python 3 namespace-package imports, so empty `__init__.py` files
 
 ## Runtime Overview
 
+See the [Copy Trade flow guide](docs/copy_trade_flow.md) for startup, trade ingestion, broker checks, Redis pricing, order submission and retries.
+
 The normal live entry point is:
 
 ```bat
@@ -98,8 +100,8 @@ The most important settings are:
 | `source_strategy_names`                                                                                                                                                   | List of source strategy names allowed for copied NSE and BSE rows.                                                                                                                                                                                                                                                       |
 | `niftyFreeze`,`bnfFreeze`,`sensexFreeze`,`bankex`,`midcpnifty`,`finnifty`                                                                                       | Freeze quantity limits from `shared_config.py`, used while placing/splitting orders.                                                                                                                                                                                                                                                              |
 | `optionInstrumentPath`                                                                                                                                                    | StratX instrument CSV path, loaded from`OPTION_INSTRUMENT_CSV`in`.env`.                                                                                                                                                                                                                                              |
-| `strategy_name`                                                                                                                                                           | Strategy name sent in StratX payload. Strategy-specific OTM logic also uses this value.                                                                                                                                                                                                                                  |
-| Strike Mode dropdown | Applies to GreekSoft NIFTY/SENSEX copies and to StratX Impulse Core, Volatility Core and Prime Core. `Same Strike` (default) uses offset `0`, `1 Strike Far` uses `+1`, and `1 Strike Near` uses `-1`. |
+| `strategy_name` | Strategy name sent in the StratX payload. |
+| Strike Mode dropdown | Applies to NIFTY and SENSEX option copies for both brokers. `Same Strike` (default) uses offset `0`, `1 Strike Far` uses `+1`, and `1 Strike Near` uses `-1`. |
 | `margin.yaml` | Enter the StratX reference client's total margin in rupees as a single number. Confirm it at **Start Algo** to calculate the session's net quantity limits. GreekSoft uses its margin API or manual pop-up instead. |
 | `STRATX_NET_CLIENT_ID`                                                                                                                                                    | Client id used for StratX orderbook rollback, default`Y05601`.                                                                                                                                                                                                                                                         |
 
@@ -688,7 +690,7 @@ A missing, empty, or unreadable NSE/BSE source file is treated as unavailable fo
 Selected source rows are transformed using the same relevant StratX rules:
 
 * configured quantity multiplier;
-* Impulse Core strike offset;
+* selected strike offset for NIFTY and SENSEX options;
 * BSE exchange-instrument lookup;
 * existing expiry and symbol normalization;
 * BUY as positive quantity and SELL as negative quantity.
@@ -835,7 +837,7 @@ Meaning:
 * `total`: time from CSV enqueue to submitting the HTTP future.
 * `queue`: time spent waiting in `NSE_QUEUE` or `BSE_QUEUE`.
 * `broker_prep`: broker-side preparation excluding price calculation.
-* `price_calc`: price calculation time, including OTM price calculation if that strategy creates an OTM leg.
+* `price_calc`: price calculation time for the final destination contract.
 
 StratX net-limit logs:
 
@@ -1255,7 +1257,7 @@ The live StratX path works like this:
 4. The StratX net-state background saver is started.
 5. The instrument master is loaded from `cre.optionInstrumentPath`.
 6. The retry-state background saver is started.
-7. The instrument master is filtered and cached so BSE contracts, tick sizes, lot sizes, OTM descriptions, and retry lookups are fast.
+7. The instrument master is filtered and cached for BSE contracts, tick sizes, lot sizes, option descriptions, and retry lookups.
 8. The orderbook polling thread starts and repeatedly calls `getOrderBookALL()`.
 9. When a new NSE or BSE source trade row is detected, `src/zFinalMulti.py` combines rows by exchange order id, full contract, and buy/sell side before pushing the combined row into the NSE or BSE queue.
 10. A worker validates market hours, symbol, quantity, and basic option fields.
@@ -1325,7 +1327,7 @@ It builds normalized dataframe columns and precomputed maps:
 tick_size_by_name
 lot_size_by_name
 bse_contract_by_exchange_id
-otm_description_by_key
+option_description_by_key
 retry_instrument_by_key
 ```
 
@@ -1359,20 +1361,20 @@ It returns:
 
 It first checks `bse_contract_by_exchange_id`, then falls back to dataframe filtering by `ExchangeInstrumentID`.
 
-### `get_otm_strike(symbol, right, strike, offset)`
+### `get_shifted_strike(symbol, right, strike, offset)`
 
 Calculates the destination strike from the source strike and a signed offset:
 
 * NIFTY step: 50
 * SENSEX step: 100
 
-A positive offset moves the CE strike up and the PE strike down. A negative offset moves the CE strike down and the PE strike up. The existing ITM check still applies to the resulting strike relative to the live underlying.
+A positive offset moves the CE strike up and the PE strike down. A negative offset moves the CE strike down and the PE strike up. StratX checks the resulting strike against the ITM cap for the entry portion. If a shifted contract cannot be resolved, the copy is skipped and the reason is logged.
 
-### `get_otm_description(symbol, expiry_yyyymmdd, right, strike)`
+### `get_option_description(symbol, expiry_yyyymmdd, right, strike)`
 
-Finds the StratX compact instrument `Description` for OTM legs.
+Finds the StratX compact instrument `Description` for an option contract.
 
-It first checks `otm_description_by_key`, then falls back to dataframe filtering.
+It first checks `option_description_by_key`, then falls back to dataframe filtering.
 
 ### Redis And Circuit Helpers
 
@@ -1396,10 +1398,12 @@ cache:LTP_<CACHE_SYMBOL>
 from Redis and returns:
 
 ```python
-(ltp, avg)
+(ltp, reference_price)
 ```
 
-The LTP payload must contain fresh `payload.Time` and `payload.LTP`; `payload.avg` is optional. If `payload.Time` is more than 5 seconds old, that Redis response is treated as stale and the next Redis source is tried. If all Redis sources fail for LTP, StratX sends price `0` for that leg.
+The LTP payload requires fresh `payload.Time` and `payload.LTP`. `payload.reference_price` is optional. If `payload.Time` is more than 5 seconds old, the copier tries the next Redis source. If all Redis sources fail for LTP, StratX sends price `0` for that leg.
+
+Both brokers use the instrument master to find the two nearest option expiries for NIFTY and for SENSEX, including today's expiry. A destination option later than its index's second expiry returns price `0` without querying Redis for the option price. If fewer than two dates are available for an index, pricing uses the usual Redis lookup.
 
 `get_underlying_ltp(channel)` reads the latest underlying index tick for the StratX ITM check. It reads Redis keys matching:
 
@@ -1444,7 +1448,7 @@ For normal copied orders:
 * it rounds to tick size,
 * at last clamps to circuit limits and, when available, validates/clamps against TER limits.
 
-Retry and OTM pricing also try the active Redis source first, fail over to another configured source, and send price `0` if all Redis LTP sources fail.
+Pricing for shifted strikes and retries tries the active Redis source first, fails over to another configured source, and returns `0` if all Redis LTP sources fail.
 
 Current live offset behavior:
 
@@ -1748,11 +1752,7 @@ Payload-level details:
 * quantity split uses the configured freeze limit for the symbol
 * NIFTY CE/PE option rows use the runtime positive/negative net-limit check before placement
 
-Strategy-specific behavior:
-
-* `VOLATILITY CORE`: places one leg with the multiplied source quantity and applies the selected strike offset.
-* `IMPULSE CORE` and `PRIME CORE`: apply the same strike offset to the multiplied source quantity.
-* Other strategy names: places the original leg.
+For NIFTY options, StratX applies the selected strike offset to the destination contract for every strategy. `Same Strike` uses the source strike directly.
 
 ### `placeOrderStratX_BSE(...)`
 
@@ -1797,11 +1797,7 @@ Payload-level details:
 * quantity split uses the freeze limit for the resolved underlying index
 * SENSEX CE/PE option rows use the runtime positive/negative net-limit check before placement
 
-Strategy-specific behavior mirrors NSE for SENSEX options:
-
-* `VOLATILITY CORE`: places one leg with the multiplied source quantity and applies the selected strike offset.
-* `IMPULSE CORE` and `PRIME CORE`: apply the same strike offset to the multiplied source quantity.
-* Other strategy names: original leg.
+For SENSEX options, StratX uses the selected strike offset for every strategy. `Same Strike` uses the source strike directly.
 
 ## StratX Orderbook Retry
 
@@ -2125,7 +2121,7 @@ If async logging fails, `fallback_log()` writes directly to stdout and file.
 
 The heading shows the selected broker, `copy_source_id`, and the destination GreekSoft username or StratX strategy name. Before startup, the GUI requires `copy_source_id` and a list, tuple or set of source strategy names containing at least one nonblank strategy. Both brokers [calculate their limits from total margin at startup](docs/SETUP.md#8-set-net-quantity-limits-for-either-broker). StratX requires `STRATX_NET_CLIENT_ID` and confirmation of the amount in `margin.yaml`. Configuration errors are shown before the algo starts.
 
-The top-right information icon shows broker, copy source, multiplier, and the four configured net ranges for both brokers. For StratX it also shows the net client id and, for Impulse Core, the selected Expiry/Non-Expiry mode and resulting OTM offset. While StratX is running, the popup retains the mode that was used at startup.
+The top-right information icon shows the broker, copy source, multiplier, net quantity ranges, and chosen strike offset. For StratX it also shows the net client ID. During a run, the popup shows the strike mode captured at startup.
 
 The Start Algo button runs:
 
@@ -2246,9 +2242,9 @@ Check:
 * `reference_id` is mapped in `state.json`,
 * client has not reached `max_orderbook_retries`.
 
-### StratX OTM or retry price fails
+### StratX shifted-strike or retry price fails
 
-OTM/retry pricing uses Redis LTP data through the active Redis failover flow. If all configured Redis sources fail or return stale LTP data, the retry/OTM price is sent as `0` instead of using stale source-price fallback.
+Pricing for shifted strikes and retries uses Redis failover. If all configured Redis sources fail or return stale LTP data, StratX sends price `0`.
 
 ## Offline Regression Checks
 

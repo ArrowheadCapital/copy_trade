@@ -1,5 +1,6 @@
 import datetime
 import time
+from bisect import bisect_left
 
 from src.utils.broker_helpers import printt, round_to_tick
 from src.utils.fetch_circuit import get_circuit_limits, get_ltp_avg, get_ter_limits
@@ -8,6 +9,37 @@ from src.utils.fetch_circuit import get_circuit_limits, get_ltp_avg, get_ter_lim
 today_expiry_token = datetime.date.today().strftime("%d%b%y").upper()
 redis_ltp_avg_cache = {}
 redis_ltp_avg_cache_ttl = 0.2
+
+
+class RedisOptionExpiries:
+    """Cache the two nearest option expiries for each Redis-priced index."""
+
+    def __init__(self, contracts):
+        expiries = {"NIFTY": set(), "SENSEX": set()}
+        for symbol, expiry in contracts:
+            if (symbol in expiries and isinstance(expiry, str)
+                    and len(expiry) == 8 and expiry.isascii() and expiry.isdecimal()):
+                expiries[symbol].add(expiry)
+        self.expiries = {symbol: sorted(dates) for symbol, dates in expiries.items()}
+        self.window = (None, {})
+
+    def is_beyond_window(self, symbol, expiry):
+        if (symbol not in self.expiries or not isinstance(expiry, str)
+                or len(expiry) != 8 or not expiry.isascii() or not expiry.isdecimal()):
+            return False
+
+        today = datetime.date.today()
+        window_date, nearest_dates = self.window
+        if window_date != today:
+            today_key = today.strftime("%Y%m%d")
+            nearest_dates = {}
+            for underlying, dates in self.expiries.items():
+                first = bisect_left(dates, today_key)
+                nearest_dates[underlying] = dates[first:first + 2]
+            self.window = (today, nearest_dates)
+
+        dates = nearest_dates[symbol]
+        return len(dates) == 2 and expiry > dates[1]
 
 
 def apply_circuit_clamp(price, cache_symbol):
@@ -107,9 +139,14 @@ def get_redis_ltp_avg(cache_symbol):
         return 0, 0
 
 
-def price_from_avg_ltp_or_fallback(side, tick_size, cache_symbol=None, zero_if_ltp_outside_ter=False):
+def price_from_avg_ltp_or_fallback(
+    side, tick_size, cache_symbol=None, zero_if_ltp_outside_ter=False, *,
+    redis_expiries=None, underlying=None, expiry=None,
+):
     try:
         if cache_symbol:
+            if redis_expiries is not None and redis_expiries.is_beyond_window(underlying, expiry):
+                return 0
             ltp, reference_price = get_redis_ltp_avg(cache_symbol)
 
             if ltp == 0 and reference_price == 0:

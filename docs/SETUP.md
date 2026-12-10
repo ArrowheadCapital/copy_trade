@@ -196,7 +196,7 @@ The list supplies the primary and fallback pricing sources. Tailscale connectivi
 
 ## 11. Review and launch
 
-Before starting, confirm the selected branch, broker, destination account, source paths, CTCL export settings, multiplier, strategy filters, freeze quantities, all eight net limits, Redis sources, and required share access.
+Before starting, confirm the selected branch, broker, destination account, source paths, CTCL export settings, multiplier, strategy filters, freeze quantities, Redis sources, and required share access.
 
 Launch from the repository root or double-click `run.cmd`:
 
@@ -204,7 +204,7 @@ Launch from the repository root or double-click `run.cmd`:
 run.cmd
 ```
 
-Review the account and limits displayed in the GUI, then click **Start Algo** when ready to copy trades. Check the GUI/logs for source-header, authentication, instrument-file, and Redis errors.
+Review the destination account and choose **Strike Mode** before clicking **Start Algo**. **Same Strike** keeps the source strike. **1 Strike Far** and **1 Strike Near** shift NIFTY and SENSEX options for either broker, including every StratX strategy. After startup, verify the margin-based limits in the GUI information panel or log. Check the logs for source-header, authentication, instrument-file, and Redis errors. See the [Copy Trade flow guide](copy_trade_flow.md) for the full startup and order path.
 
 On `sync-greeksoft`, GreekSoft also has **Sync Positions**, which compares source positions with the destination and can submit correction orders. **Sync Net** refreshes net-risk quantities. See the [README&#39;s GreekSoft orderbook, retry, and position-sync documentation](../README.md#greeksoft-orderbook-retry) for the detailed behavior and limitations before using position sync.
 

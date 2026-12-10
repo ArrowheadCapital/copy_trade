@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from src.utils.fetch_circuit import get_underlying_ltp
 from src.utils.broker_helpers import printt, shift_option_strike
-from src.utils.order_pricing import build_cache_symbol, price_from_avg_ltp_or_fallback
+from src.utils.order_pricing import RedisOptionExpiries, build_cache_symbol, price_from_avg_ltp_or_fallback
 
 urll = getattr(cre, "urll", None)
 username = getattr(cre, "username", None)
@@ -42,8 +42,9 @@ class StratX:
     tick_size_by_name = {}
     lot_size_by_name = {}
     bse_contract_by_exchange_id = {}
-    otm_description_by_key = {}
+    option_description_by_key = {}
     retry_instrument_by_key = {}
+    redis_option_expiries = None
     expiry_yyyymmdd_cache = {}
     expiry_ddmmmyy_cache = {}
     expiry_cache_lock = threading.Lock()
@@ -86,7 +87,7 @@ class StratX:
     net_released_roots = set()
 
     def __init__(self, strike_offset=0, *, margin_net_limits=None):
-        self.impulse_offset = strike_offset
+        self.strike_offset = strike_offset
         self.multiplier = getattr(cre, "multiplier", None)
         self.margin_net_limits = margin_net_limits
 
@@ -1135,8 +1136,9 @@ class StratX:
                         lot_size_by_name[row_name] = int(float(lot_size))
 
                 bse_contract_by_exchange_id = {}
-                otm_description_by_key = {}
+                option_description_by_key = {}
                 retry_instrument_by_key = {}
+                option_expiries = set()
                 for row in df[[
                     "ExchangeSegment", "ExchangeInstrumentID", "Description", "Name", "UnderlyingIndexName",
                     "underlying_index_name_normalized", "contract_expiration_yyyymmdd",
@@ -1175,13 +1177,15 @@ class StratX:
                         retry_instrument_by_key[retry_key] = (desc, tick)
 
                     if right in ("CE", "PE") and strike is not None and expiry and expiry.lower() != "nan":
-                        otm_description_by_key[(str(underlying_norm).strip().upper(), expiry, right, strike)] = desc
+                        option_description_by_key[(str(underlying_norm).strip().upper(), expiry, right, strike)] = desc
+                        option_expiries.add((name_symbol, expiry))
 
                 StratX.tick_size_by_name = tick_size_by_name
                 StratX.lot_size_by_name = lot_size_by_name
                 StratX.bse_contract_by_exchange_id = bse_contract_by_exchange_id
-                StratX.otm_description_by_key = otm_description_by_key
+                StratX.option_description_by_key = option_description_by_key
                 StratX.retry_instrument_by_key = retry_instrument_by_key
+                StratX.redis_option_expiries = RedisOptionExpiries(option_expiries)
                 StratX.inst_df = df
                 printt(f"Instrument master loaded: {len(df)} rows")
             except Exception as e:
@@ -1237,15 +1241,15 @@ class StratX:
             return None, None, None, None, None, None
 
 
-    def get_otm_strike(self, symbol, right, strike, offset):
+    def get_shifted_strike(self, symbol, right, strike, offset):
         try:
             return shift_option_strike(symbol, right, strike, offset)
         except Exception as e:
-            printt(f"Error in get_otm_strike: {e}")
+            printt(f"Error in get_shifted_strike: {e}")
             return None
 
 
-    def get_otm_description(self, symbol, expiry_yyyymmdd, right, strike):
+    def get_option_description(self, symbol, expiry_yyyymmdd, right, strike):
         try:
             self.load_instrument_master()
 
@@ -1261,7 +1265,7 @@ class StratX:
             opt = str(right).strip().upper()
             exp = str(expiry_yyyymmdd).strip()
             stk = float(strike)
-            cached = StratX.otm_description_by_key.get((mapped_sym, exp, opt, stk))
+            cached = StratX.option_description_by_key.get((mapped_sym, exp, opt, stk))
             if cached is not None:
                 return cached
 
@@ -1285,7 +1289,7 @@ class StratX:
 
             return str(filtered.iloc[0]["Description"]).strip()
         except Exception as e:
-            printt(f"Error in get_otm_description: {e}")
+            printt(f"Error in get_option_description: {e}")
             return None
 
     def update_stratx_payload_price(self, payload, price):
@@ -1336,6 +1340,9 @@ class StratX:
                 side=side,
                 tick_size=tick_size,
                 cache_symbol=cache_symbol,
+                redis_expiries=self.redis_option_expiries,
+                underlying=pricing_symbol,
+                expiry=self.to_yyyymmdd(expiry),
             )
             order_info["price"] = new_price
             return new_price
@@ -1741,6 +1748,9 @@ class StratX:
                 side=side,
                 tick_size=tick_size,
                 cache_symbol=cache_symbol,
+                redis_expiries=self.redis_option_expiries,
+                underlying=pricing_symbol,
+                expiry=self.to_yyyymmdd(expiry),
             )
             timing_ctx["price_calc_ms"] = (time.perf_counter() - _t0) * 1000
 
@@ -2170,22 +2180,20 @@ class StratX:
                 segment = "NFO-OPT"
                 strike = float(trade[5])
 
-            strategy_key = str(strategy_name).strip().upper()
             qty = int(trade[14] * self.multiplier)
             exit_qty = int(source_exit_quantity * self.multiplier)
             expiry_yyyymmdd = self.to_yyyymmdd(trade[4])
 
             is_option = right in ("CE", "PE") and strike is not None
-            if is_option and (strategy_key in ("IMPULSE CORE", "PRIME CORE")
-                              or (strategy_key == "VOLATILITY CORE" and self.impulse_offset != 0)):
-                otm_strike = self.get_otm_strike(name, right, strike, offset=self.impulse_offset)
-                if otm_strike is None:
-                    raise ValueError(f"{strategy_key} NSE: OTM strike is None | symbol={name} right={right} strike={strike}")
+            if is_option and normalized_name == "NIFTY" and self.strike_offset != 0:
+                shifted_strike = self.get_shifted_strike(name, right, strike, offset=self.strike_offset)
+                if shifted_strike is None:
+                    raise ValueError(f"NSE: Shifted strike unavailable | symbol={name} right={right} strike={strike}")
 
-                otm_description = self.get_otm_description(name, expiry_yyyymmdd, right, otm_strike)
-                if not otm_description:
-                    raise ValueError(f"{strategy_key} NSE: OTM description not found | symbol={name} expiry={expiry_yyyymmdd} right={right} strike={otm_strike}")
-                strike, description = otm_strike, otm_description
+                shifted_description = self.get_option_description(name, expiry_yyyymmdd, right, shifted_strike)
+                if not shifted_description:
+                    raise ValueError(f"NSE: Shifted contract not found | symbol={name} expiry={expiry_yyyymmdd} right={right} strike={shifted_strike}")
+                strike, description = shifted_strike, shifted_description
 
             cache_symbol = None
             if strike is not None:
@@ -2193,7 +2201,11 @@ class StratX:
                 cache_symbol = build_cache_symbol(name, expiry_ddmmmyy, strike, right)
 
             price_start = time.perf_counter()
-            price = price_from_avg_ltp_or_fallback(side=side, tick_size=tick_size, cache_symbol=cache_symbol)
+            price = price_from_avg_ltp_or_fallback(
+                side=side, tick_size=tick_size, cache_symbol=cache_symbol,
+                redis_expiries=self.redis_option_expiries, underlying=normalized_name,
+                expiry=expiry_yyyymmdd if is_option else None,
+            )
             if timing_ctx is not None:
                 timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - price_start) * 1000)
 
@@ -2251,21 +2263,19 @@ class StratX:
             else:
                 segment = "BFO-OPT"
 
-            strategy_key = str(strategy_name).strip().upper()
             qty = int(trade[7] * self.multiplier)
             exit_qty = int(source_exit_quantity * self.multiplier)
 
             is_sensex_option = symbol == "SENSEX" and right in ("CE", "PE") and strike is not None
-            if is_sensex_option and (strategy_key in ("IMPULSE CORE", "PRIME CORE")
-                                     or (strategy_key == "VOLATILITY CORE" and self.impulse_offset != 0)):
-                otm_strike = self.get_otm_strike(symbol, right, strike, offset=self.impulse_offset)
-                if otm_strike is None:
-                    raise ValueError(f"{strategy_key} BSE: OTM strike is None | symbol={symbol} right={right} strike={strike}")
+            if is_sensex_option and self.strike_offset != 0:
+                shifted_strike = self.get_shifted_strike(symbol, right, strike, offset=self.strike_offset)
+                if shifted_strike is None:
+                    raise ValueError(f"BSE: Shifted strike unavailable | symbol={symbol} right={right} strike={strike}")
 
-                otm_description = self.get_otm_description(symbol, expiry, right, otm_strike)
-                if not otm_description:
-                    raise ValueError(f"{strategy_key} BSE: OTM description not found | symbol={symbol} expiry={expiry} right={right} strike={otm_strike}")
-                strike, description = otm_strike, otm_description
+                shifted_description = self.get_option_description(symbol, expiry, right, shifted_strike)
+                if not shifted_description:
+                    raise ValueError(f"BSE: Shifted contract not found | symbol={symbol} expiry={expiry} right={right} strike={shifted_strike}")
+                strike, description = shifted_strike, shifted_description
 
             cache_symbol = None
             if right in ("CE", "PE"):
@@ -2273,7 +2283,10 @@ class StratX:
                 cache_symbol = build_cache_symbol(symbol, expiry_ddmmmyy, strike, right)
 
             price_start = time.perf_counter()
-            price = price_from_avg_ltp_or_fallback(side=side, tick_size=tick_size, cache_symbol=cache_symbol)
+            price = price_from_avg_ltp_or_fallback(
+                side=side, tick_size=tick_size, cache_symbol=cache_symbol,
+                redis_expiries=self.redis_option_expiries, underlying=symbol, expiry=expiry,
+            )
             if timing_ctx is not None:
                 timing_ctx["price_calc_ms"] = timing_ctx.get("price_calc_ms", 0.0) + ((time.perf_counter() - price_start) * 1000)
 
