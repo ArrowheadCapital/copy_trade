@@ -5,6 +5,7 @@ import math
 import os
 import threading
 import time
+from datetime import date, datetime
 from typing import NamedTuple
 
 
@@ -131,6 +132,7 @@ class GreekPositionSync:
         nse, bse, source_id, strategies, multiplier, headers, _, _ = self.config
         if not source_id or not strategies or not math.isfinite(multiplier) or multiplier <= 0:
             raise ValueError("Source filters or multiplier missing/invalid")
+        today = date.today()
         positions, instruments, signatures, skipped = {}, {}, {}, {}
         for exchange, path, separator, header in (("NSE", nse, ",", headers[0]), ("BSE", bse, "|", headers[1])):
             try:
@@ -177,12 +179,18 @@ class GreekPositionSync:
                     if exchange == "NSE":
                         if row[2].strip().upper() != "OPTIDX" or row[3].strip().upper() != "NIFTY":
                             continue
+                        trade_day = datetime.strptime(row[25].strip(), "%d %b %Y %H:%M:%S").date()
+                        if trade_day != today:
+                            continue
                         side, quantity = row[13].strip(), integer(row[14])
                         if side not in ("1", "2"):
                             raise ValueError("Invalid NSE side")
                         dt = self.broker.getData(row)
                     else:
                         if "OPT" not in row[17].strip().upper() or not row[5].strip().upper().startswith("SENSEX"):
+                            continue
+                        trade_day = datetime.strptime(row[14].strip(), "%d/%m/%Y").date()
+                        if trade_day != today:
                             continue
                         side, quantity = row[6].strip().upper(), integer(row[7])
                         if side not in ("B", "S"):

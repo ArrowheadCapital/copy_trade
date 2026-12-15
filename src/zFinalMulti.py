@@ -232,7 +232,12 @@ def is_copy_row_allowed(row_id, strategy_name, row_dt, source):
             H.printt(f"{source} skip strategy name | expected={sorted(COPY_SOURCE_STRATEGY_NAMES)} | actual={actual_strategy_name}")
             return False
 
-        diff = abs((datetime.datetime.now() - row_dt).total_seconds())
+        now = datetime.datetime.now()
+        if row_dt.date() != now.date():
+            H.printt(f"{source} skip trade date | row_date={row_dt.date()} | today={now.date()}")
+            return False
+
+        diff = abs((now - row_dt).total_seconds())
         if diff > COPY_ALLOWED_DELAY_SECONDS:
             H.printt(f"{source} skip delay | diff={diff:.2f}s | allowed={COPY_ALLOWED_DELAY_SECONDS}s")
             return False
