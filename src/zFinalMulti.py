@@ -291,8 +291,12 @@ def greek_source_files_processed(signatures):
 
 # ================= ORDERBOOK THREAD =================
 def fetch_order_book():
+    position_sync = brokerObj.position_sync if BROKER == "GREEK" else None
     while True:
         try:
+            if position_sync is not None:
+                with position_sync.lock:
+                    revision = position_sync.revision
             book = brokerObj.getOrderBookALL()
 
             data = None
@@ -300,6 +304,8 @@ def fetch_order_book():
                 data = book.get("data")
 
             if data is None:
+                if position_sync is not None:
+                    position_sync.latest_orderbook = None
                 time.sleep(0.25)
                 continue
 
@@ -313,6 +319,9 @@ def fetch_order_book():
                     brokerObj.retry_failed_greeksoft_orders(data)
                 except Exception as retry_error:
                     H.printt(f"GreekSoft orderbook retry processor error: {retry_error}")
+                    position_sync.latest_orderbook = None
+                else:
+                    position_sync.latest_orderbook = (revision, time.monotonic(), data) if isinstance(data, list) else None
 
             df = pd.DataFrame(data)
             if df.empty:
@@ -326,6 +335,8 @@ def fetch_order_book():
                 df.to_csv("trades.csv", index=False)
             time.sleep(0.25)
         except Exception as e:
+            if position_sync is not None:
+                position_sync.latest_orderbook = None
             H.printt(f"OrderBook Error: {e}")
             time.sleep(1)
 
@@ -924,6 +935,11 @@ if BROKER == "STRATX" and STRATX_RECONCILIATION_ENABLED:
         stratx_reconciliation_manager.start()
     except Exception as e:
         H.printt(f"STRATX_RECON_START_FAILED | error={e}")
+
+publish_monitor = globals().get("publish_greek_position_monitor")
+if BROKER == "GREEK" and publish_monitor is not None:
+    threading.Thread(target=brokerObj.position_sync.monitor, args=(publish_monitor,),
+                     name="greek_position_monitor", daemon=True).start()
 
 FALLBACK_POLL_INTERVAL = 5.0
 
