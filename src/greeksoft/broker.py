@@ -1090,13 +1090,16 @@ class greeksoft:
         raise ValueError(f"Unknown GreekSoft order side: {side}")
 
 
-    def build_greek_cache_symbol(self, dt):
+    def format_greek_order_expiry(self, value):
         try:
-            expiry = pd.to_datetime(dt.ExpiryDate).strftime("%d%b%y").upper()
-            return build_cache_symbol(dt.Symbol, expiry, dt.StrikePrice, dt.OptionType)
+            expiry_text = str(value).strip()
+            # Preserve year-first dates and interpret other numeric dates as day-first.
+            year_first = expiry_text[:4].isdigit()
+            expiry = pd.to_datetime(expiry_text, dayfirst=not year_first)
+            return expiry.strftime("%Y%m%d"), expiry.strftime("%d%b%y")
         except Exception as e:
-            printt(f"GREEK_PRICE_CACHE_SYMBOL_FAILED | error={e}")
-            return None
+            printt(f"GREEK_PRICE_CACHE_SYMBOL_FAILED | expiry={value} | error={e}")
+            return "", ""
 
 
     def get_greek_task_price(self, task):
@@ -1107,7 +1110,7 @@ class greeksoft:
             if datetime.datetime.now().time() < datetime.time(9, 17):
                 return 0
 
-            cache_symbol = str(task.get("cache_symbol", "")).strip().upper()
+            cache_symbol = str(task.get("cache_symbol") or "").strip().upper()
             if not cache_symbol:
                 printt(f"GREEK_PRICE_FALLBACK | root_id={task.get('root_order_id')} | reason=missing_cache_symbol")
                 return 0
@@ -1139,10 +1142,10 @@ class greeksoft:
             lot_size = int(dt.LotSize)
             tick_size = float(dt.TickSize)
             strike = float(dt.StrikePrice)
-            expiry = self.normalize_expiry_yyyymmdd(dt.ExpiryDate)
+            expiry, cache_expiry = self.format_greek_order_expiry(dt.ExpiryDate)
             option_type = str(dt.OptionType).strip().upper()
             symbol = str(dt.Symbol).strip().upper()
-            cache_symbol = self.build_greek_cache_symbol(dt)
+            cache_symbol = build_cache_symbol(symbol, cache_expiry, dt.StrikePrice, option_type) if cache_expiry else None
 
             net_allowed, adjusted_quantity, net_meta = self.reserve_greek_net(symbol, option_type, side, quantity, lot_size)
             if not net_allowed:
