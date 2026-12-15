@@ -49,6 +49,7 @@ import credentials as cre
 importlib.reload(cre)
 
 from src import heading as hed
+from src.utils.async_logger import printt, shutdown_logging
 from src.utils.broker_helpers import STRIKE_OFFSETS
 from src.utils.margin_limits import calculate_margin_net_limits, format_margin_inr, parse_manual_margin, read_stratx_margin
 
@@ -324,11 +325,11 @@ def toggle_pause():
     if copy_trade_paused.is_set():
         copy_trade_paused.clear()
         pause_button.config(text="Pause")
-        print("[INFO] Copy trade resumed")
+        printt("[INFO] Copy trade resumed")
     else:
         copy_trade_paused.set()
         pause_button.config(text="Resume")
-        print("[INFO] Copy trade paused")
+        printt("[INFO] Copy trade paused")
 
 def sync_broker_net():
     broker_object = globals().get("brokerObj")
@@ -422,6 +423,7 @@ def on_close():
     except Exception as e:
         print(f"[WARN] Broker state final save failed: {e}")
     print("[INFO] Exiting application and terminating all threads.")
+    shutdown_logging()
     root.destroy()
     os._exit(0)
 
