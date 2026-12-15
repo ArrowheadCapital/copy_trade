@@ -16,6 +16,7 @@ redis_lock = threading.Lock()
 active_redis_index = 0
 circuit_limits_cache = {}
 CIRCUIT_LIMITS_CACHE_TTL = 10.0
+CIRCUIT_MAX_AGE_SECONDS = 300
 ter_limits_cache = {}
 TER_LIMITS_CACHE_TTL = 0.2
 
@@ -247,7 +248,7 @@ def get_circuit_limits(cache_symbol, host="100.103.231.7", port=6379, db=1):
         db (int): Redis DB index (default: 1)
         
     Returns:
-        dict: Dictionary with 'UC' and 'LC' keys, or None if not found
+        dict: Circuit limits and their parsed timestamp, or None if unavailable
     """
     try:
         cache_key = str(cache_symbol).strip().upper()
@@ -292,12 +293,13 @@ def get_circuit_limits(cache_symbol, host="100.103.231.7", port=6379, db=1):
                     continue
 
                 age = time.time() - tick_timestamp
-                if age > 300:
+                if age > CIRCUIT_MAX_AGE_SECONDS:
                     printt(f"REDIS_CIRCUIT_FAILED | source={source_name} | key={key} | reason=stale | age={age:.2f}s")
                     continue
 
                 result = {
                     "ts": ts,
+                    "tick_timestamp": tick_timestamp,
                     "UC": float(uc),
                     "LC": float(lc),
                     "source": source_name,

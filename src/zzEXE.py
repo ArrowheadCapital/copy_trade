@@ -49,6 +49,7 @@ import credentials as cre
 importlib.reload(cre)
 
 from src import heading as hed
+from src.utils.async_logger import printt, shutdown_logging
 from src.utils.broker_helpers import STRIKE_OFFSETS
 from src.utils.margin_limits import calculate_margin_net_limits, format_margin_inr, parse_manual_margin, read_stratx_margin
 
@@ -56,6 +57,7 @@ data = hed.data
 copy_trade_paused = threading.Event()
 started_strike_mode = None
 started_stratx_margin = None
+greek_position_monitor_view = ("Start Algo to check positions", ())
 
 GUI_LOG_QUEUE = queue.SimpleQueue()
 GUI_LOG_BATCH_SIZE = 500
@@ -246,6 +248,7 @@ def on_algo_complete():
     global started_strike_mode, started_stratx_margin
     started_strike_mode = None
     started_stratx_margin = None
+    publish_greek_position_monitor("Start Algo to check positions", ())
     algo_button.config(state='normal')
 
 def get_config_info():
@@ -322,11 +325,11 @@ def toggle_pause():
     if copy_trade_paused.is_set():
         copy_trade_paused.clear()
         pause_button.config(text="Pause")
-        print("[INFO] Copy trade resumed")
+        printt("[INFO] Copy trade resumed")
     else:
         copy_trade_paused.set()
         pause_button.config(text="Resume")
-        print("[INFO] Copy trade paused")
+        printt("[INFO] Copy trade paused")
 
 def sync_broker_net():
     broker_object = globals().get("brokerObj")
@@ -379,6 +382,27 @@ def sync_greek_positions():
     threading.Thread(target=worker, daemon=True, name="greek_position_sync").start()
 
 
+def publish_greek_position_monitor(status, rows):
+    global greek_position_monitor_view
+    greek_position_monitor_view = (status, rows)
+
+
+def render_greek_position_monitor(previous=None):
+    status, rows = view = greek_position_monitor_view
+    if view != previous:
+        monitor_status.config(text=status)
+        monitor_table.delete(*monitor_table.get_children())
+        for (exchange, symbol, expiry, strike, right), target, filled, pending, difference in rows:
+            side = "BUY" if difference > 0 else "SELL"
+            monitor_table.insert("", "end", values=(
+                f"{exchange} {symbol} {expiry} {strike:g}{right}",
+                target, filled, pending, f"{side} {abs(difference)}",
+            ))
+        label = f"Positions ({len(rows)})" if rows else "Positions"
+        logs_notebook.tab(position_monitor_tab, text=label)
+    root.after(500, render_greek_position_monitor, view)
+
+
 def on_close():
     try:
         broker_object = globals().get("brokerObj")
@@ -399,6 +423,7 @@ def on_close():
     except Exception as e:
         print(f"[WARN] Broker state final save failed: {e}")
     print("[INFO] Exiting application and terminating all threads.")
+    shutdown_logging()
     root.destroy()
     os._exit(0)
 
@@ -488,6 +513,25 @@ normal_logs_tab = ttk.Frame(logs_notebook)
 error_logs_tab = ttk.Frame(logs_notebook)
 logs_notebook.add(normal_logs_tab, text="Logs")
 logs_notebook.add(error_logs_tab, text="Errors (0)")
+
+if cre.broker.upper() == "GREEK":
+    position_monitor_tab = ttk.Frame(logs_notebook, padding=8)
+    logs_notebook.add(position_monitor_tab, text="Positions")
+    position_monitor_tab.columnconfigure(0, weight=1)
+    position_monitor_tab.rowconfigure(1, weight=1)
+    monitor_status = ttk.Label(position_monitor_tab)
+    monitor_status.grid(row=0, column=0, sticky="w", pady=(0, 6))
+    columns = ("Contract", "Target qty", "Filled qty", "Pending qty", "Difference")
+    monitor_table = ttk.Treeview(position_monitor_tab, columns=columns, show="headings")
+    for column, width in zip(columns, (248, 76, 76, 87, 100)):
+        monitor_table.heading(column, text=column)
+        monitor_table.column(column, width=width, anchor="w" if column == "Contract" else "e",
+                             stretch=(column == "Contract"))
+    monitor_table.grid(row=1, column=0, sticky="nsew")
+    monitor_scroll = ttk.Scrollbar(position_monitor_tab, orient="vertical", command=monitor_table.yview)
+    monitor_scroll.grid(row=1, column=1, sticky="ns")
+    monitor_table.configure(yscrollcommand=monitor_scroll.set)
+    root.after_idle(render_greek_position_monitor)
 
 normal_logs_tab.columnconfigure(0, weight=1)
 normal_logs_tab.rowconfigure(0, weight=1)

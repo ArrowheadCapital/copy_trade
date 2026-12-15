@@ -1,13 +1,26 @@
-"""Manual GreekSoft reconciliation. No I/O or broker initialization at import time."""
+"""GreekSoft position monitoring and trader-initiated reconciliation."""
 import csv
 import logging
 import math
 import os
 import threading
 import time
+from datetime import date, datetime
+from typing import NamedTuple
 
 
 logger = logging.getLogger("trade")
+
+
+class PositionMonitorSnapshot(NamedTuple):
+    received_at: float
+    revision: int
+    targets: dict
+    traded: dict
+    expected: dict
+    unresolved: set
+    signatures: dict
+    skipped: dict
 
 
 def integer(value):
@@ -36,6 +49,7 @@ class GreekPositionSync:
         self.observed_trades = {}
         self.observed_exchanges = {}
         self.master = {}
+        self.latest_orderbook = None
 
     def configure(self, nse_path, bse_path, source_id, strategies, multiplier,
                   headers, market_open, copy_busy, source_consumed=lambda signatures: True):
@@ -118,6 +132,7 @@ class GreekPositionSync:
         nse, bse, source_id, strategies, multiplier, headers, _, _ = self.config
         if not source_id or not strategies or not math.isfinite(multiplier) or multiplier <= 0:
             raise ValueError("Source filters or multiplier missing/invalid")
+        today = date.today()
         positions, instruments, signatures, skipped = {}, {}, {}, {}
         for exchange, path, separator, header in (("NSE", nse, ",", headers[0]), ("BSE", bse, "|", headers[1])):
             try:
@@ -164,12 +179,18 @@ class GreekPositionSync:
                     if exchange == "NSE":
                         if row[2].strip().upper() != "OPTIDX" or row[3].strip().upper() != "NIFTY":
                             continue
+                        trade_day = datetime.strptime(row[25].strip(), "%d %b %Y %H:%M:%S").date()
+                        if trade_day != today:
+                            continue
                         side, quantity = row[13].strip(), integer(row[14])
                         if side not in ("1", "2"):
                             raise ValueError("Invalid NSE side")
                         dt = self.broker.getData(row)
                     else:
                         if "OPT" not in row[17].strip().upper() or not row[5].strip().upper().startswith("SENSEX"):
+                            continue
+                        trade_day = datetime.strptime(row[14].strip(), "%d/%m/%Y").date()
+                        if trade_day != today:
                             continue
                         side, quantity = row[6].strip().upper(), integer(row[7])
                         if side not in ("B", "S"):
@@ -252,7 +273,7 @@ class GreekPositionSync:
             raise ValueError("Previously traded orders missing; order book is incomplete")
         return traded, active, indexed, instruments
 
-    def expected(self, rows, parsed=None, exchanges=None):
+    def expected(self, rows, parsed=None, exchanges=None, *, refresh_recovered_risk=True):
         traded, active, indexed, instruments = self.book(rows, exchanges) if parsed is None else parsed
         expected = dict(traded)
         represented = set()
@@ -308,13 +329,13 @@ class GreekPositionSync:
         for order_id, data in indexed.items():
             self.observed_trades[order_id] = data[1]
             self.observed_exchanges[order_id] = data[0][0]
-        if recovered_contract_total and not unresolved:
+        if refresh_recovered_risk and recovered_contract_total and not unresolved:
             # An uncertain submission kept its risk reservation. Replace it from the
             # same snapshot, so accepted fills are retained and absent orders release risk.
             self.refresh_risk(expected, exchanges, unresolved)
         return expected, instruments, unresolved
 
-    def refresh_risk(self, expected, exchanges, unresolved):
+    def refresh_risk(self, expected, exchanges, unresolved, *, blocking=True):
         """Caller holds self.lock; preserve skipped and uncertain risk buckets."""
         included_symbols = {symbol for exchange, symbol in (("NSE", "NIFTY"), ("BSE", "SENSEX"))
                             if exchanges is None or exchange in exchanges}
@@ -325,19 +346,115 @@ class GreekPositionSync:
             bucket = f"{key[1]}_{key[4]}"
             if bucket in net:
                 net[bucket] += quantity
-        with self.broker.greek_net_lock:
+        if not self.broker.greek_net_lock.acquire(blocking=blocking):
+            return False
+        try:
             changed = {bucket: quantity for bucket, quantity in net.items()
                        if self.broker.greek_net_position.get(bucket) != quantity}
             if changed:
                 self.broker.greek_net_position.update(changed)
                 self.broker.greek_net_state_dirty = True
+        finally:
+            self.broker.greek_net_lock.release()
         if changed:
             logger.info("GREEK_POSITION_SYNC_RISK_REFRESH | net=%s", changed)
+        return True
 
     def sync(self):
         result = self._sync()
         logger.info("GREEK_POSITION_SYNC_RESULT | %s", result)
         return result
+
+    def monitor_snapshot(self):
+        if not self.run_lock.acquire(blocking=False):
+            return None
+        try:
+            targets, _, signatures, skipped = self.targets()
+            copy_busy = self.config[-1]
+            latest = self.latest_orderbook
+            if latest is None or not self.source_consumed(signatures):
+                return None
+            revision, received_at, rows = latest
+            if time.monotonic() - received_at > self.sync_timeout:
+                return None
+            parsed = self.book(rows)
+            if any(self.signature(path) != signature for path, signature in signatures.items()):
+                return None
+            with self.lock:
+                if self.latest_orderbook is None or self.revision != revision or self.busy() or copy_busy():
+                    return None
+                expected, _, unresolved = self.expected(rows, parsed, refresh_recovered_risk=False)
+            return PositionMonitorSnapshot(received_at, revision, targets, parsed[0], expected, unresolved, signatures, skipped)
+        finally:
+            self.run_lock.release()
+
+    def monitor_once(self):
+        market_open, copy_busy = self.config[-2:]
+        if not market_open():
+            return "Outside copy hours", ()
+
+        waiting = "Waiting for a stable order book and source positions", ()
+        first = self.monitor_snapshot()
+        if first is None:
+            return waiting
+        time.sleep(self.confirmation_interval)
+        current = self.monitor_snapshot()
+        if (current is None or current.received_at <= first.received_at
+                or current._replace(received_at=first.received_at) != first):
+            return waiting
+
+        if not self.run_lock.acquire(blocking=False):
+            return waiting
+        try:
+            if not self.source_consumed(current.signatures):
+                return waiting
+            with self.lock:
+                if (not market_open() or self.latest_orderbook is None or self.revision != current.revision
+                        or self.busy() or copy_busy() or time.monotonic() - current.received_at > self.sync_timeout):
+                    return waiting
+                if not self.refresh_risk(current.expected, None, current.unresolved, blocking=False):
+                    return waiting
+        finally:
+            self.run_lock.release()
+
+        available = {exchange for exchange, path in zip(("NSE", "BSE"), self.config[:2])
+                     if path in current.signatures}
+        rows = []
+        for key in sorted(current.targets.keys() | current.expected.keys()):
+            if key[0] not in available or key in current.unresolved:
+                continue
+            target = current.targets.get(key, 0)
+            filled = current.traded.get(key, 0)
+            expected = current.expected.get(key, 0)
+            if target != expected:
+                rows.append((key, target, filled, expected - filled, target - expected))
+
+        if not available:
+            status = "No source data to compare"
+        elif rows:
+            status = f"{len(rows)} position mismatch(es)"
+        elif any(key[0] in available for key in current.unresolved):
+            status = "Waiting for uncertain orders to settle"
+        elif any(current.expected.get(key, 0) != current.traded.get(key, 0)
+                 for key in current.expected.keys() | current.traded.keys() if key[0] in available):
+            status = "Target covered by filled and pending orders"
+        else:
+            status = "Positions match"
+        if current.skipped:
+            status += " · Skipped " + ", ".join(sorted(current.skipped))
+        return status, tuple(rows)
+
+    def monitor(self, publish, interval=30):
+        while True:
+            try:
+                publish(*self.monitor_once())
+            except (OSError, ValueError) as error:
+                publish(f"Position check unavailable: {error}", ())
+                logger.warning("GREEK_POSITION_MONITOR_UNAVAILABLE | %s", error)
+            except Exception:
+                publish("Position check failed. See the log.", ())
+                logger.exception("GREEK_POSITION_MONITOR_FAILED")
+            time.sleep(interval)
 
     def snapshot(self, deadline):
         """One fresh comparison. Return None if normal copying invalidated it."""

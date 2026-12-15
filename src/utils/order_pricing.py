@@ -3,7 +3,7 @@ import time
 from bisect import bisect_left
 
 from src.utils.broker_helpers import printt, round_to_tick
-from src.utils.fetch_circuit import get_circuit_limits, get_ltp_avg, get_ter_limits
+from src.utils.fetch_circuit import CIRCUIT_MAX_AGE_SECONDS, get_circuit_limits, get_ltp_avg, get_ter_limits
 
 
 today_expiry_token = datetime.date.today().strftime("%d%b%y").upper()
@@ -51,23 +51,11 @@ def apply_circuit_clamp(price, cache_symbol):
         if not limits:
             return price
 
-        uc = limits.get("UC")
-        lc = limits.get("LC")
-        ts = limits.get("ts")
-        if uc is None or lc is None or ts is None:
+        if time.time() - limits["tick_timestamp"] > CIRCUIT_MAX_AGE_SECONDS:
             return price
 
-        uc = float(uc)
-        lc = float(lc)
-
-        try:
-            tick_time = datetime.datetime.strptime(str(ts), "%Y-%m-%d %H:%M:%S.%f").timestamp()
-        except Exception:
-            tick_time = datetime.datetime.strptime(str(ts), "%Y-%m-%d %H:%M:%S").timestamp()
-
-        if time.time() - tick_time > 300:
-            return price
-
+        uc = limits["UC"]
+        lc = limits["LC"]
         if price > uc:
             return uc
         if price < lc:
