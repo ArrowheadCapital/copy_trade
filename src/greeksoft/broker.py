@@ -14,7 +14,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from urllib3.connection import HTTPConnection
-from src.utils.broker_helpers import createLogFile, printt, saveInLogFile, shift_option_strike
+from src.utils.broker_helpers import createLogFile, parse_copy_multiplier, printt, saveInLogFile, scale_copy_quantity, shift_option_strike
 from src.utils.order_pricing import RedisOptionExpiries, build_cache_symbol, price_from_avg_ltp_or_fallback
 from src.greeksoft.margin import fetch_margin_net_limits
 from src.greeksoft.position_sync import GreekPositionSync
@@ -23,7 +23,6 @@ from src.utils.margin_limits import calculate_margin_net_limits, format_net_limi
 urll = getattr(cre, "urll", None)
 username = getattr(cre, "username", None)
 pw = getattr(cre, "pw", None)
-multiplier = getattr(cre, "multiplier", None)
 authurl = getattr(cre, "authurl", None)
 greek_session_token_file = getattr(cre, "greek_session_token_file", None)
 greek_auth_slack_webhook_url = os.getenv("GREEK_AUTH_SLACK_WEBHOOK_URL")
@@ -132,6 +131,7 @@ class greeksoft:
         global username
         global pw
         global MAX_GREEK_ORDERS_PER_WINDOW
+        self.multiplier = parse_copy_multiplier(getattr(cre, "multiplier", None))
         greek_broker = str(getattr(cre, "greek_broker", "") or "").strip().upper()
         if not greek_broker:
             raise ValueError('Add greek_broker in credentials.py when broker is GREEK (for example, greek_broker = "SHAREINDIA")')
@@ -1650,8 +1650,6 @@ class greeksoft:
 
     def _placeOrderBSE(self,gtoken,side,name,lot,qua,dt,source_order_id=""):
         try:
-            global multiplier
-
             global sensexFreeze
             global bankex
 
@@ -1669,7 +1667,8 @@ class greeksoft:
             else:
                 raise ValueError(f"Unknown GreekSoft BSE side: {side}")
 
-            quas = getFreezeQua(freez, dt.LotSize, int(qua * multiplier))
+            scaled_qty = scale_copy_quantity(qua, self.multiplier, dt.LotSize)
+            quas = getFreezeQua(freez, dt.LotSize, scaled_qty)
             for split_qty in quas:
                 task = self.create_original_greek_order_task("BSE", gtoken, si, name, split_qty, dt, source_order_id)
                 if task:
@@ -1687,8 +1686,6 @@ class greeksoft:
 
     def _placeOrder(self,gtoken,side,name,lot,qua,dt,source_order_id=""):
         try:
-            global multiplier
-
             global niftyFreeze
             global bnfFreeze
             global midcpniftyFreeze
@@ -1705,7 +1702,8 @@ class greeksoft:
             else:
                 raise ValueError(f"GreekSoft NSE freeze quantity not found for {name}")
 
-            quas = getFreezeQua(freez, dt.LotSize, int(qua * multiplier))
+            scaled_qty = scale_copy_quantity(qua, self.multiplier, dt.LotSize)
+            quas = getFreezeQua(freez, dt.LotSize, scaled_qty)
             for split_qty in quas:
                 task = self.create_original_greek_order_task("NSE", gtoken, side, name, split_qty, dt, source_order_id)
                 if task:

@@ -47,7 +47,7 @@ See the [runtime](../src/zFinalMulti.py), [file watcher](../src/utils/file_watch
 
 ## 3. Resolve the contract and quantity
 
-The broker resolves the destination instrument from its instrument master and applies the configured quantity multiplier. StratX uses the same multiplier across strategies. The strike selection preserves the underlying, expiry and option right.
+The broker resolves the destination instrument from its instrument master and applies the configured quantity multiplier. The multiplier accepts positive finite decimals such as `2.5`. Both brokers round the scaled copy quantity down to whole destination lots for each processed batch. A batch that scales to less than one lot is skipped. StratX uses the same multiplier across strategies. The strike selection preserves the underlying, expiry and option right.
 
 | Strike selection        | CE destination    | PE destination    |
 | ----------------------- | ----------------- | ----------------- |
@@ -121,4 +121,4 @@ Use the Copy Trade window's logs and `logs/DD_MM_YY.txt` for the full daily trac
 
 **Sync Net** refreshes the local destination net quantities from traded orders. GreekSoft's separate **Sync Positions** compares the full current source files with destination traded and pending quantities. It uses the source ID and strategy filters, excludes the live delay filter, applies the selected strike offset and can submit corrections through the same order controls. It requires a stable comparison during the copy window. An exchange with a missing file in an accessible source folder or no eligible source fills is skipped. A valid source history that nets to zero is a zero target. StratX's automatic position reconciliation is disabled in the current runtime. See the [GreekSoft position sync implementation](../src/greeksoft/position_sync.py).
 
-During the GreekSoft copy window, the **Positions** tab checks roughly every 30 seconds using two consistent snapshots from the existing order-book poller. It refreshes Copy Trade's internal net quantities from destination fills and tracked pending orders and shows the current gaps to the source target after applying the multiplier and strike offset. Each check replaces the previous display. Correction orders are submitted only through the trader's **Sync Positions** button.
+During the GreekSoft copy window, the **Positions** tab checks roughly every 30 seconds using two consistent snapshots from the existing order-book poller. It refreshes Copy Trade's internal net quantities from destination fills and tracked pending orders and shows the current gaps to the source target after applying the multiplier and strike offset. Each check replaces the previous display. The target scales the source net position per contract and rounds toward zero to a whole destination lot. Correction orders are submitted only through the trader's **Sync Positions** button.

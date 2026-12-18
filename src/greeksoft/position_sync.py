@@ -8,6 +8,8 @@ import time
 from datetime import date, datetime
 from typing import NamedTuple
 
+from src.utils.broker_helpers import parse_copy_multiplier, scale_copy_quantity
+
 
 logger = logging.getLogger("trade")
 
@@ -55,7 +57,7 @@ class GreekPositionSync:
                   headers, market_open, copy_busy, source_consumed=lambda signatures: True):
         self.config = (nse_path, bse_path, str(source_id).strip().upper(),
                        {str(s).strip().upper() for s in strategies},
-                       float(multiplier), headers, market_open, copy_busy)
+                       parse_copy_multiplier(multiplier), headers, market_open, copy_busy)
         self.source_consumed = source_consumed
 
     def key(self, exchange, symbol, expiry, strike, right):
@@ -130,8 +132,8 @@ class GreekPositionSync:
 
     def targets(self):
         nse, bse, source_id, strategies, multiplier, headers, _, _ = self.config
-        if not source_id or not strategies or not math.isfinite(multiplier) or multiplier <= 0:
-            raise ValueError("Source filters or multiplier missing/invalid")
+        if not source_id or not strategies:
+            raise ValueError("Source filters are missing")
         today = date.today()
         positions, instruments, signatures, skipped = {}, {}, {}, {}
         for exchange, path, separator, header in (("NSE", nse, ",", headers[0]), ("BSE", bse, "|", headers[1])):
@@ -212,10 +214,7 @@ class GreekPositionSync:
                 continue
             signatures[path] = before
         for key, quantity in positions.items():
-            target = quantity * multiplier
-            if not math.isfinite(target) or target != int(target) or int(target) % int(instruments[key].LotSize):
-                raise ValueError("Target is not a valid lot multiple")
-            positions[key] = int(target)
+            positions[key] = scale_copy_quantity(quantity, multiplier, instruments[key].LotSize)
         return positions, instruments, signatures, skipped
 
     def book(self, rows, exchanges=None):
