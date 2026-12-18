@@ -14,7 +14,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from src.utils.fetch_circuit import get_underlying_ltp
-from src.utils.broker_helpers import printt, shift_option_strike
+from src.utils.broker_helpers import parse_copy_multiplier, printt, scale_copy_quantity, shift_option_strike
 from src.utils.order_pricing import RedisOptionExpiries, build_cache_symbol, price_from_avg_ltp_or_fallback
 
 urll = getattr(cre, "urll", None)
@@ -43,6 +43,7 @@ class StratX:
     lot_size_by_name = {}
     bse_contract_by_exchange_id = {}
     option_description_by_key = {}
+    option_lot_size_by_key = {}
     retry_instrument_by_key = {}
     redis_option_expiries = None
     expiry_yyyymmdd_cache = {}
@@ -88,7 +89,7 @@ class StratX:
 
     def __init__(self, strike_offset=0, *, margin_net_limits=None):
         self.strike_offset = strike_offset
-        self.multiplier = getattr(cre, "multiplier", None)
+        self.multiplier = parse_copy_multiplier(getattr(cre, "multiplier", None))
         self.margin_net_limits = margin_net_limits
 
     def get_stratx_session(self):
@@ -1137,6 +1138,7 @@ class StratX:
 
                 bse_contract_by_exchange_id = {}
                 option_description_by_key = {}
+                option_lot_size_by_key = {}
                 retry_instrument_by_key = {}
                 option_expiries = set()
                 for row in df[[
@@ -1177,13 +1179,16 @@ class StratX:
                         retry_instrument_by_key[retry_key] = (desc, tick)
 
                     if right in ("CE", "PE") and strike is not None and expiry and expiry.lower() != "nan":
-                        option_description_by_key[(str(underlying_norm).strip().upper(), expiry, right, strike)] = desc
+                        contract_key = (str(underlying_norm).strip().upper(), expiry, right, strike)
+                        option_description_by_key[contract_key] = desc
+                        option_lot_size_by_key[contract_key] = lot
                         option_expiries.add((name_symbol, expiry))
 
                 StratX.tick_size_by_name = tick_size_by_name
                 StratX.lot_size_by_name = lot_size_by_name
                 StratX.bse_contract_by_exchange_id = bse_contract_by_exchange_id
                 StratX.option_description_by_key = option_description_by_key
+                StratX.option_lot_size_by_key = option_lot_size_by_key
                 StratX.retry_instrument_by_key = retry_instrument_by_key
                 StratX.redis_option_expiries = RedisOptionExpiries(option_expiries)
                 StratX.inst_df = df
@@ -1249,23 +1254,31 @@ class StratX:
             return None
 
 
+    @staticmethod
+    def option_contract_key(symbol, expiry_yyyymmdd, right, strike):
+        symbol = str(symbol).strip().upper()
+        index_names = {
+            "BANKNIFTY": "NIFTY BANK",
+            "FINNIFTY": "NIFTY FIN SERVICE",
+            "MIDCPNIFTY": "NIFTY MID SELECT",
+            "NIFTY": "NIFTY 50",
+            "NIFTYNXT50": "NIFTY NEXT 50",
+        }
+        return (index_names.get(symbol, symbol), str(expiry_yyyymmdd).strip(),
+                str(right).strip().upper(), float(strike))
+
+    def get_option_lot_size(self, symbol, expiry, right, strike, fallback):
+        key = self.option_contract_key(symbol, expiry, right, strike)
+        lot = self.option_lot_size_by_key.get(key)
+        return fallback if lot is None else lot
+
     def get_option_description(self, symbol, expiry_yyyymmdd, right, strike):
         try:
             self.load_instrument_master()
 
-            sym = str(symbol).strip().upper()
-            idx_name_map = {
-                "BANKNIFTY": "NIFTY BANK",
-                "FINNIFTY": "NIFTY FIN SERVICE",
-                "MIDCPNIFTY": "NIFTY MID SELECT",
-                "NIFTY": "NIFTY 50",
-                "NIFTYNXT50": "NIFTY NEXT 50",
-            }
-            mapped_sym = idx_name_map.get(sym, sym)
-            opt = str(right).strip().upper()
-            exp = str(expiry_yyyymmdd).strip()
-            stk = float(strike)
-            cached = StratX.option_description_by_key.get((mapped_sym, exp, opt, stk))
+            key = self.option_contract_key(symbol, expiry_yyyymmdd, right, strike)
+            mapped_sym, exp, opt, stk = key
+            cached = StratX.option_description_by_key.get(key)
             if cached is not None:
                 return cached
 
@@ -2180,8 +2193,6 @@ class StratX:
                 segment = "NFO-OPT"
                 strike = float(trade[5])
 
-            qty = int(trade[14] * self.multiplier)
-            exit_qty = int(source_exit_quantity * self.multiplier)
             expiry_yyyymmdd = self.to_yyyymmdd(trade[4])
 
             is_option = right in ("CE", "PE") and strike is not None
@@ -2194,6 +2205,13 @@ class StratX:
                 if not shifted_description:
                     raise ValueError(f"NSE: Shifted contract not found | symbol={name} expiry={expiry_yyyymmdd} right={right} strike={shifted_strike}")
                 strike, description = shifted_strike, shifted_description
+
+            if is_option:
+                lot_size = self.get_option_lot_size(name, expiry_yyyymmdd, right, strike, lot_size)
+            qty = scale_copy_quantity(trade[14], self.multiplier, lot_size)
+            if qty <= 0:
+                return []
+            exit_qty = scale_copy_quantity(source_exit_quantity, self.multiplier, lot_size)
 
             cache_symbol = None
             if strike is not None:
@@ -2263,9 +2281,6 @@ class StratX:
             else:
                 segment = "BFO-OPT"
 
-            qty = int(trade[7] * self.multiplier)
-            exit_qty = int(source_exit_quantity * self.multiplier)
-
             is_sensex_option = symbol == "SENSEX" and right in ("CE", "PE") and strike is not None
             if is_sensex_option and self.strike_offset != 0:
                 shifted_strike = self.get_shifted_strike(symbol, right, strike, offset=self.strike_offset)
@@ -2276,6 +2291,13 @@ class StratX:
                 if not shifted_description:
                     raise ValueError(f"BSE: Shifted contract not found | symbol={symbol} expiry={expiry} right={right} strike={shifted_strike}")
                 strike, description = shifted_strike, shifted_description
+
+            if right in ("CE", "PE") and strike is not None:
+                lot_size = self.get_option_lot_size(symbol, expiry, right, strike, lot_size)
+            qty = scale_copy_quantity(trade[7], self.multiplier, lot_size)
+            if qty <= 0:
+                return []
+            exit_qty = scale_copy_quantity(source_exit_quantity, self.multiplier, lot_size)
 
             cache_symbol = None
             if right in ("CE", "PE"):

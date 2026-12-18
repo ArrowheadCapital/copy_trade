@@ -548,7 +548,7 @@ elif BROKER == "GREEK":
         bse_path=csvPathBSE,
         source_id=COPY_SOURCE_ID,
         strategies=COPY_SOURCE_STRATEGY_NAMES,
-        multiplier=cre.multiplier,
+        multiplier=brokerObj.multiplier,
         headers=(NSE_EXPECTED_HEADER, BSE_EXPECTED_HEADER),
         market_open=is_market_open,
         copy_busy=greek_copy_orders_busy,

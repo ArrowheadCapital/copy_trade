@@ -50,7 +50,7 @@ importlib.reload(cre)
 
 from src import heading as hed
 from src.utils.async_logger import printt, shutdown_logging
-from src.utils.broker_helpers import STRIKE_OFFSETS
+from src.utils.broker_helpers import STRIKE_OFFSETS, parse_copy_multiplier
 from src.utils.margin_limits import calculate_margin_net_limits, format_margin_inr, parse_manual_margin, read_stratx_margin
 
 data = hed.data
@@ -157,6 +157,11 @@ def exec_script(script_name, on_complete):
 def get_start_config_errors():
     errors = []
     broker_name = cre.broker.upper()
+
+    try:
+        parse_copy_multiplier(getattr(cre, "multiplier", None))
+    except ValueError as error:
+        errors.append(str(error))
 
     if not str(getattr(cre, "copy_source_id", "") or "").strip():
         errors.append("copy_source_id is missing or empty")

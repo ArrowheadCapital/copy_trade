@@ -1,9 +1,30 @@
+from decimal import Decimal, InvalidOperation
+
 from src.utils.async_logger import createLogFile as async_create_log_file
 from src.utils.async_logger import printt as async_printt
 
 
 STRIKE_OFFSETS = {"Same Strike": 0, "1 Strike Far": 1, "1 Strike Near": -1}
 OPTION_STRIKE_STEPS = {"NIFTY": 50, "SENSEX": 100}
+
+
+def parse_copy_multiplier(value):
+    """Validate a configured multiplier and retain its decimal value."""
+    try:
+        multiplier = Decimal(str(value).strip())
+    except InvalidOperation as error:
+        raise ValueError("multiplier must be a positive finite number") from error
+    if not multiplier.is_finite() or multiplier <= 0:
+        raise ValueError("multiplier must be a positive finite number")
+    return multiplier
+
+
+def scale_copy_quantity(quantity, multiplier, lot_size):
+    """Scale signed units and discard any remainder smaller than one destination lot."""
+    lot = Decimal(str(lot_size))
+    if not lot.is_finite() or lot <= 0 or lot != lot.to_integral_value():
+        raise ValueError("destination lot size must be a positive integer")
+    return int(Decimal(str(quantity)) * multiplier // lot) * int(lot)
 
 
 def shift_option_strike(symbol, right, strike, offset):

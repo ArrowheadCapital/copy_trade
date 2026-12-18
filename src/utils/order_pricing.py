@@ -23,10 +23,10 @@ class RedisOptionExpiries:
         self.expiries = {symbol: sorted(dates) for symbol, dates in expiries.items()}
         self.window = (None, {})
 
-    def is_beyond_window(self, symbol, expiry):
+    def _nearest_expiries(self, symbol, expiry):
         if (symbol not in self.expiries or not isinstance(expiry, str)
                 or len(expiry) != 8 or not expiry.isascii() or not expiry.isdecimal()):
-            return False
+            return ()
 
         today = datetime.date.today()
         window_date, nearest_dates = self.window
@@ -38,8 +38,16 @@ class RedisOptionExpiries:
                 nearest_dates[underlying] = dates[first:first + 2]
             self.window = (today, nearest_dates)
 
-        dates = nearest_dates[symbol]
+        return nearest_dates[symbol]
+
+    def is_beyond_window(self, symbol, expiry):
+        dates = self._nearest_expiries(symbol, expiry)
         return len(dates) == 2 and expiry > dates[1]
+
+    def should_check_circuit(self, symbol, expiry):
+        """Redis publishes circuit data for the nearest unexpired contract date."""
+        dates = self._nearest_expiries(symbol, expiry)
+        return not dates or expiry == dates[0]
 
 
 def apply_circuit_clamp(price, cache_symbol):
@@ -167,7 +175,8 @@ def price_from_avg_ltp_or_fallback(
                 price = round_to_tick(raw, float(tick_size))
                 if price <= 0:
                     price = float(tick_size)
-                price = apply_circuit_clamp(price, cache_symbol)
+                if redis_expiries is None or redis_expiries.should_check_circuit(underlying, expiry):
+                    price = apply_circuit_clamp(price, cache_symbol)
                 price = apply_ter_clamp(price, ltp, cache_symbol, zero_if_ltp_outside_ter)
                 return price
 

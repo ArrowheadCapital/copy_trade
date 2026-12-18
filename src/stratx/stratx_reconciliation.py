@@ -1,5 +1,6 @@
 import atexit
 import datetime
+from decimal import Decimal
 import json
 import os
 import threading
@@ -7,6 +8,7 @@ import time
 
 import pandas as pd
 from src.utils.async_logger import printt
+from src.utils.broker_helpers import parse_copy_multiplier, scale_copy_quantity
 
 
 class StratXReconciliation:
@@ -16,7 +18,7 @@ class StratXReconciliation:
         self.bse_path = bse_path
         self.copy_source_id = str(copy_source_id).strip().upper()
         self.client_id = str(client_id).strip().upper()
-        self.multiplier = float(multiplier or 1)
+        self.multiplier = parse_copy_multiplier(multiplier)
         self.strategy_name = str(strategy_name).strip()
         self.order_url = str(order_url).strip()
         self.is_market_open = is_market_open
@@ -184,16 +186,16 @@ class StratXReconciliation:
                     printt(f"STRATX_RECON_SOURCE_READ_FAILED | path={path} | error={e}")
         return None, False, None
 
-    def transform_contract(self, symbol, expiry, strike, right, quantity):
-        final_strike = float(strike)
-        final_quantity = int(float(quantity) * self.multiplier)
-
+    def transform_contract(self, symbol, strike, right):
         if self.broker.strike_offset != 0:
-            final_strike = self.broker.get_shifted_strike(symbol, right, final_strike, offset=self.broker.strike_offset)
+            return self.broker.get_shifted_strike(symbol, right, strike, offset=self.broker.strike_offset)
+        return float(strike)
 
-        if final_strike is None or final_quantity <= 0:
-            return None, 0
-        return float(final_strike), final_quantity
+    def contract_lot_size(self, symbol, expiry, right, strike):
+        fallback = type(self.broker).lot_size_by_name.get(symbol)
+        if fallback is None:
+            fallback = 65 if symbol == "NIFTY" else 20
+        return self.broker.get_option_lot_size(symbol, expiry, right, strike, fallback)
 
     def build_nse_positions(self, frame):
         positions = {}
@@ -212,8 +214,9 @@ class StratXReconciliation:
                 if right not in ("CE", "PE"):
                     continue
                 expiry = self.broker.to_yyyymmdd(row[4])
-                strike, quantity = self.transform_contract("NIFTY", expiry, row[5], right, row[14])
-                if not expiry or strike is None or quantity <= 0:
+                strike = self.transform_contract("NIFTY", row[5], right)
+                quantity = Decimal(str(row[14]))
+                if not expiry or strike is None or not quantity.is_finite() or quantity <= 0:
                     continue
 
                 side = "BUY" if int(float(row[13])) == 1 else "SELL"
@@ -243,8 +246,9 @@ class StratXReconciliation:
                 if symbol != "SENSEX" or right not in ("CE", "PE"):
                     continue
 
-                strike, quantity = self.transform_contract(symbol, expiry, strike, right, row[7])
-                if strike is None or quantity <= 0:
+                strike = self.transform_contract(symbol, strike, right)
+                quantity = Decimal(str(row[7]))
+                if strike is None or not quantity.is_finite() or quantity <= 0:
                     continue
 
                 side = str(row[6]).strip().upper()
@@ -285,6 +289,10 @@ class StratXReconciliation:
             desired.update(bse_positions)
             valid_exchanges.add("BSEFO")
 
+        for key, quantity in desired.items():
+            _, symbol, expiry, strike, right = self.parse_contract_key(key)
+            lot_size = self.contract_lot_size(symbol, expiry, right, strike)
+            desired[key] = scale_copy_quantity(quantity, self.multiplier, lot_size)
         return desired, valid_exchanges
 
     def actual_positions(self):
@@ -421,10 +429,7 @@ class StratXReconciliation:
         side = "BUY" if difference > 0 else "SELL"
         quantity = abs(int(difference))
 
-        lot_size = type(self.broker).lot_size_by_name.get(symbol)
-        if lot_size is None:
-            lot_size = 65 if symbol == "NIFTY" else 20
-        lot_size = int(float(lot_size))
+        lot_size = self.contract_lot_size(symbol, expiry, right, strike)
         if quantity <= 0 or lot_size <= 0 or quantity % lot_size != 0:
             printt(f"STRATX_RECON_CORRECTION_SKIPPED | contract={contract_key} | qty={quantity} | lot_size={lot_size} | reason=invalid_lot_quantity")
             return False
