@@ -863,7 +863,7 @@ Meaning:
 StratX failed-order retry:
 
 ```text
-STRATX_ORDERBOOK_RETRY_SUBMIT | root_id=... | clients=... | sym=... | side=... | qty=... | price=... | description=... | retry_ref_source=...
+STRATX_ORDERBOOK_RETRY_SUBMIT | root_id=... | clients=... | sym=... | side=... | qty=... | price=... | description=... | retry_ref_source=... | retry_no=... | force_zero_price=...
 ```
 
 This logs once per retry batch, not once per client.
@@ -1092,7 +1092,7 @@ greek_http_retry_sleep = 0.3
 greek_request_timeout = 15
 ```
 
-This permits one original HTTP request and at most three additional attempts. Another attempt is allowed for a received non-success HTTP response or an immediate connection reset matching the narrow safe-reset condition. The worker waits for another rate-limit slot and recalculates price before each additional request.
+This permits one original HTTP request and at most three additional attempts. Another attempt is allowed for a received non-success HTTP response or an immediate connection reset matching the narrow safe-reset condition. The worker waits for another rate-limit slot and reevaluates pricing before each additional request. A task marked for market pricing keeps price `0`.
 
 A successful HTTP response with `streaming_type = "IrisRejection"` and a reason containing both `throttle` and `reached` (case-insensitive) is treated as a rejected order rather than a successful submission. The rejected `gorderid`, complete option symbol and reason are logged, and another available HTTP attempt is used without registering the rejected order id.
 
@@ -1194,7 +1194,7 @@ For an eligible row, `retry_failed_greeksoft_orders()`:
 5. Enforces `max_greek_orderbook_retries` per root, currently `3`.
 6. Loads the saved contract metadata and uses `pending_qty` after validating it against original quantity and lot size.
 7. Enqueues a retry task through the same five-worker pool.
-8. Recalculates price after the rate-limit wait, except BSE `10008`, NSE `17070`, and `CANCELLED` `202` retries, which submit as market orders with price `0`.
+8. Recalculates price after the rate-limit wait. BSE `10008`, NSE `17070`, `CANCELLED` `202`, and the final order-book retry submit as market orders with price `0` on every HTTP attempt.
 9. Maps the newly returned retry `gorderid` to the same root.
 
 When a later retryable row reaches `max_greek_orderbook_retries`, its remaining `pending_qty` is released from GreekSoft net once. Retry enqueue/HTTP failure also releases that retry quantity once. The retry counter is still intentionally consumed and is not rolled back.
@@ -1690,7 +1690,7 @@ Flow:
 
 1. Gets a thread-local `requests.Session`.
 2. Posts the payload to StratX.
-3. If HTTP status is not 200 and more attempts are allowed (`stratx_http_max_attempts > 1`), recalculates price and retries.
+3. If HTTP status is not 200 and more attempts are allowed, retries with updated pricing. The final order-book retry retains price `0` on each HTTP attempt.
 4. Parses response JSON.
 5. Extracts `reference_id`.
 6. Logs `STRATX_HTTP_SUCCESS`.
@@ -1995,7 +1995,7 @@ Reconstructs a retry order from the orderbook row:
 
 A retry uses the original submitted quantity from `order_meta_by_root[root_order_id]["quantity"]`, or the saved quantity for its reference ID if a previous retry was trimmed by the ITM cap. Both quantities are in units before StratX applies client multipliers.
 
-It recalculates price from fresh Redis LTP/avg and circuit data. It does not retry all clients. It passes only the failed `client_ids` for that group.
+The first two retries recalculate price using Redis LTP/reference, circuit and TER data when available. The final order-book retry forces price `0` with `LIMIT`, including every HTTP attempt for that retry. It passes only the failed `client_ids` for that group.
 
 ## Standalone StratX Orderbook Export
 

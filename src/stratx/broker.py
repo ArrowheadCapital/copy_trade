@@ -1318,6 +1318,10 @@ class StratX:
 
     def recalculate_stratx_http_retry_price(self, order_info):
         try:
+            if order_info.get("force_zero_price"):
+                order_info["price"] = 0
+                return 0
+
             symbol = str(order_info.get("symbol", "")).strip().upper()
             exchange = str(order_info.get("exchange", "")).strip().upper()
             right = str(order_info.get("right", "")).strip().upper()
@@ -1696,7 +1700,7 @@ class StratX:
             printt(f"Error in get_retry_instrument_details: {e}")
             return None, None
 
-    def retry_single_orderbook_row(self, row, root_order_id, client_ids, retry_batch_start_ts=None):
+    def retry_single_orderbook_row(self, row, root_order_id, client_ids, retry_batch_start_ts=None, *, retry_no):
         try:
             url = f"https://{cre.stratX_url}/api/v1/orders/place-order/"
             symbol = str(self.get_orderbook_row_value(row, "symbol", "")).strip().upper()
@@ -1751,23 +1755,26 @@ class StratX:
             if not description or tick_size is None:
                 raise ValueError(f"Retry instrument details not found | symbol={pricing_symbol} exchange={exchange} expiry={expiry} right={right} strike={strike}")
 
-            cache_symbol = None
-            if right in ("CE", "PE") and strike is not None:
-                expiry_ddmmmyy = self.to_ddmmmyy(expiry)
-                cache_symbol = build_cache_symbol(pricing_symbol, expiry_ddmmmyy, strike, right)
-
             _t0 = time.perf_counter()
-            price = price_from_avg_ltp_or_fallback(
-                side=side,
-                tick_size=tick_size,
-                cache_symbol=cache_symbol,
-                redis_expiries=self.redis_option_expiries,
-                underlying=pricing_symbol,
-                expiry=self.to_yyyymmdd(expiry),
-            )
+            force_zero_price = retry_no == StratX.max_orderbook_retries
+            price = 0
+            if not force_zero_price:
+                cache_symbol = None
+                if right in ("CE", "PE") and strike is not None:
+                    expiry_ddmmmyy = self.to_ddmmmyy(expiry)
+                    cache_symbol = build_cache_symbol(pricing_symbol, expiry_ddmmmyy, strike, right)
+
+                price = price_from_avg_ltp_or_fallback(
+                    side=side,
+                    tick_size=tick_size,
+                    cache_symbol=cache_symbol,
+                    redis_expiries=self.redis_option_expiries,
+                    underlying=pricing_symbol,
+                    expiry=self.to_yyyymmdd(expiry),
+                )
             timing_ctx["price_calc_ms"] = (time.perf_counter() - _t0) * 1000
 
-            printt(f"STRATX_ORDERBOOK_RETRY_SUBMIT | root_id={root_order_id} | clients={len(client_ids)} | sym={payload_symbol} | side={side} | qty={quantity} | price={price} | description={description} | retry_ref_source={self.get_orderbook_row_value(row, 'reference_id', '')}")
+            printt(f"STRATX_ORDERBOOK_RETRY_SUBMIT | root_id={root_order_id} | clients={len(client_ids)} | sym={payload_symbol} | side={side} | qty={quantity} | price={price} | description={description} | retry_ref_source={self.get_orderbook_row_value(row, 'reference_id', '')} | retry_no={retry_no} | force_zero_price={force_zero_price}")
 
             net_meta = None
             if any(self.is_net_orderbook_client(client_id) for client_id in client_ids):
@@ -1800,6 +1807,7 @@ class StratX:
                 source_order_id=order_meta.get("source_order_id", ""),
                 source_exit_quantity=source_exit_quantity,
                 retry_quantity_limited=limited_quantity is not None,
+                force_zero_price=force_zero_price,
             )
         except Exception as e:
             printt(f"STRATX_ORDERBOOK_RETRY_SUBMIT_FAILED | root_id={root_order_id} | error={e}")
@@ -1900,6 +1908,7 @@ class StratX:
                         {
                             "row": row,
                             "root_order_id": root_order_id,
+                            "retry_no": retry_no,
                             "client_ids": [],
                             "client_id_set": set(),
                         },
@@ -1923,6 +1932,7 @@ class StratX:
                         group["root_order_id"],
                         client_ids,
                         retry_batch_start_ts,
+                        retry_no=group["retry_no"],
                     )
                     if not retry_orders:
                         row_client_id = str(self.get_orderbook_row_value(group["row"], "client_id", "")).strip()
@@ -1945,7 +1955,7 @@ class StratX:
         except Exception as e:
             printt(f"Error in retry_failed_orderbook_orders: {e}")
 
-    def place_stratx_single_order(self, url, strategy_name, symbol, strike, expiry, side, quantity, price, exchange, segment, right, freez, lot_size=None, csv_read_ts=None, timing_ctx=None, root_order_id=None, client_ids=None, description=None, net_meta=None, reconciliation_key=None, source_order_id="", *, source_exit_quantity=0, retry_quantity_limited=False):
+    def place_stratx_single_order(self, url, strategy_name, symbol, strike, expiry, side, quantity, price, exchange, segment, right, freez, lot_size=None, csv_read_ts=None, timing_ctx=None, root_order_id=None, client_ids=None, description=None, net_meta=None, reconciliation_key=None, source_order_id="", *, source_exit_quantity=0, retry_quantity_limited=False, force_zero_price=False):
         try:
             if reconciliation_key and not self.is_stratx_reconciliation_enabled():
                 return []
@@ -2054,6 +2064,7 @@ class StratX:
                 "side": side,
                 "quantity": quantity,
                 "price": price,
+                "force_zero_price": force_zero_price,
                 "exchange": exchange,
                 "segment": segment,
                 "strategy_name": strategy_name,

@@ -4,15 +4,15 @@
 
 - An order is retried when its status is `CANCEL`, or when it is `REJECTED` and its message contains both `PRICE` and `LPP`.
 - Each original order allows **3 retries per client**, targeting only failed clients.
-- **The retry price is recalculated using current Redis pricing, with circuit and TER checks. An LPP rejection does not automatically force price `0`.** If pricing is unavailable or fails, the price becomes `0`; the payload still specifies `LIMIT`.
-- A non-`200` placement response allows **3 total HTTP attempts**, including the original, with **0.3-second waits**. The price is recalculated before retrying.
+- The first two order-book retries recalculate price using Redis pricing, circuit and TER checks when available. The final order-book retry forces **price `0` with `LIMIT`**, and all HTTP attempts for that retry retain price `0`. Unavailable pricing also produces price `0`.
+- A non-`200` placement response allows **4 total HTTP attempts**, including the original, with **0.3-second waits**. Pricing is evaluated again before retrying, honoring the final order-book retry's forced price.
 - A connection reset `10054` is retried only if the request fails within **10 milliseconds**, using the same HTTP-attempt budget. Such a fast failure is treated as a likely connection failure before order acceptance, reducing duplicate-order risk. This is a timing assumption, not proof that the broker did not receive the order. Error `10054` means connection reset, not timeout; the 10 ms measures time until failure, not a wait before retrying.
 
 ## GreekSoft
 
 - An order is retried when it is `CANCELLED`, or when it is `EXCHANGE REJECTED` with **BSE code `10008` or NSE code `17070`**. The remaining pending quantity must be greater than zero.
 - Each original order allows **3 retries**, covering only the remaining pending quantity.
-- **BSE `10008`, NSE `17070`, and `CANCELLED` with code `202` force retry price `0`.** Other cancellations use recalculated Redis pricing.
+- **BSE `10008`, NSE `17070`, and `CANCELLED` with code `202` force retry price `0`.** Other cancellations use recalculated Redis pricing for the first two order-book retries. The final order-book retry always uses price `0` with `MARKET`, including all its HTTP attempts.
 - Price also becomes `0` before **09:17**, when pricing is unavailable, or when LTP falls outside the TER range.
 - A non-`2xx` placement response or an `IrisRejection` whose reason contains both `throttle` and `reached` allows **4 total HTTP attempts**, including the original, with **0.3-second waits**. Pricing is evaluated again for each attempt.
 - A connection reset `10054` is retried only if the request fails within **10 milliseconds**, using the same HTTP-attempt budget. The same timing assumption described for StratX applies.

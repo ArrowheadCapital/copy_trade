@@ -1508,14 +1508,18 @@ class greeksoft:
                     if not retry_task:
                         continue
 
+                    retry_no = retry_count + 1
+                    if retry_no == self.max_greek_orderbook_retries:
+                        retry_task["force_market_price"] = True
+
                     with self.greek_retry_state_lock:
                         root_state = self.get_greek_retry_root_state(root_order_id)
                         processed_gorderids = root_state["processed_gorderids"]
                         processed_gorderids.add(gorderid)
-                        root_state["retry_count"] = retry_count + 1
+                        root_state["retry_count"] = retry_no
                         self.greek_retry_state_dirty = True
 
-                    printt(f"GREEK_ORDERBOOK_RETRY_ENQUEUE | root_id={root_order_id} | failed_gorderid={gorderid} | sym={retry_task.get('tradeSymbol')} | side={retry_task.get('side')} | qty={retry_task.get('qty')}")
+                    printt(f"GREEK_ORDERBOOK_RETRY_ENQUEUE | root_id={root_order_id} | failed_gorderid={gorderid} | sym={retry_task.get('tradeSymbol')} | side={retry_task.get('side')} | qty={retry_task.get('qty')} | retry_no={retry_no} | force_market_price={retry_task['force_market_price']}")
                     self.enqueue_greek_order_task(retry_task)
                 except Exception as row_error:
                     printt(f"GREEK_ORDERBOOK_RETRY_ROW_ERROR | gorderid={self.get_orderbook_row_value(row, 'gorderid', '')} | error={row_error}")
