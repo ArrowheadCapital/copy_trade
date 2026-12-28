@@ -4,6 +4,7 @@
 
 - An order is retried when its status is `CANCEL`, or when it is `REJECTED` and its message contains both `PRICE` and `LPP`.
 - Each original order allows **3 retries per client**, targeting only failed clients.
+- Every placement payload specifies **10 StratX limit-price attempts** (`lmt_price_attempt=10`) with a **500 ms interval** (`lmt_price_atmp_sleep=500`). These settings apply to original orders and all retries within the copier's separate HTTP and order-book retry budgets.
 - The first two order-book retries recalculate price using Redis pricing, circuit and TER checks when available. The final order-book retry forces **price `0` with `LIMIT`**, and all HTTP attempts for that retry retain price `0`. Unavailable pricing also produces price `0`.
 - A non-`200` placement response allows **4 total HTTP attempts**, including the original, with **0.3-second waits**. Pricing is evaluated again before retrying, honoring the final order-book retry's forced price.
 - A connection reset `10054` is retried only if the request fails within **10 milliseconds**, using the same HTTP-attempt budget. Such a fast failure is treated as a likely connection failure before order acceptance, reducing duplicate-order risk. This is a timing assumption, not proof that the broker did not receive the order. Error `10054` means connection reset, not timeout; the 10 ms measures time until failure, not a wait before retrying.

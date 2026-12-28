@@ -2018,7 +2018,7 @@ class StratX:
                         "triggerprice": 0,
                         "lmt_price_inc": 4,
                         "lmt_price_inc_type": "PTS",
-                        "lmt_price_attempt": 5,
+                        "lmt_price_attempt": 10,
                         "lmt_price_atmp_sleep": 500,
                         "lmt_price_alternative": "CANCEL",
                         "lmt_order_extend_lmt": 1000,

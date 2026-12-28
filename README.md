@@ -1658,7 +1658,11 @@ Important payload fields:
 "right": right
 "trigger": source_order_id
 "quantity_split": freez
+"lmt_price_attempt": 10
+"lmt_price_atmp_sleep": 500
 ```
+
+StratX sends 10 price attempts with a 500 ms interval in every placement payload, including original orders, HTTP retries and order-book retries.
 
 For copied orders, `trigger` contains the combined source row's exchange order id as a string (`t[23]` for NSE and `t[16]` for BSE). The value is stored in the existing root metadata so an orderbook retry sends the same source order id without any additional lookup.
 

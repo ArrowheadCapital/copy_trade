@@ -95,7 +95,7 @@ See the [pricing function](../src/utils/order_pricing.py) and [Redis readers](..
 
 **GreekSoft** queues each allowed child for an order worker. Before each HTTP attempt, the worker waits for a rate-limit slot and determines the price. The limit is 30 attempts per rolling 1.2 seconds for Share India, 5 for Motilal, and 9 for other configured broker names. The worker uses IOC validity and tracks the broker's `gorderid` against the copier's order metadata.
 
-**StratX** sends the priced order to the placement HTTP pool after applying its ITM and net-limit checks. The payload uses `DELIVERY`, `LIMIT`, and `DAY`. The copier records the returned `reference_id` against its root order for later tracking.
+**StratX** sends the priced order to the placement HTTP pool after applying its ITM and net-limit checks. The payload uses `DELIVERY`, `LIMIT`, and `DAY`, with `lmt_price_attempt` set to `10` and `lmt_price_atmp_sleep` set to `500` ms for all placements and retries. The copier records the returned `reference_id` against its root order for later tracking.
 
 The background loop polls the destination order book, with a 250 ms sleep between normal cycles in addition to request and processing time. It passes the rows to the broker's retry processor and writes nonempty snapshots to `Trades/trades_YYYYMMDD.csv` for GreekSoft or `trades.csv` for StratX. An HTTP submission acknowledgement identifies an order. Its later fill or rejection appears in the order book.
 
