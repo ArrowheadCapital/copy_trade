@@ -1295,11 +1295,11 @@ instrument_names_to_load = {"NIFTY", "SENSEX"}
 redis_ltp_avg_cache_ttl = 0.2
 stratx_order_workers = 20
 stratx_request_timeout = 15
-stratx_http_max_attempts = 3
+stratx_http_max_attempts = 4
 stratx_http_retry_sleep = 0.3
 retry_state_file = "state.json"
 retry_state_save_interval = 1
-max_orderbook_retries = 2
+max_orderbook_retries = 3
 net_state_file = "stratx_net_state.json"
 net_state_save_interval = 1
 net_buckets = ("NIFTY_CE", "NIFTY_PE", "SENSEX_CE", "SENSEX_PE")
@@ -1307,8 +1307,8 @@ net_buckets = ("NIFTY_CE", "NIFTY_PE", "SENSEX_CE", "SENSEX_PE")
 
 Notes:
 
-* `stratx_http_max_attempts = 3` means one original HTTP request plus at most two additional attempts.
-* `max_orderbook_retries = 2` means each client under a root order gets at most two orderbook-level retries.
+* `stratx_http_max_attempts = 4` means one original HTTP request plus at most three additional attempts.
+* `max_orderbook_retries = 3` means each client under a root order gets at most three orderbook-level retries.
 * `instrument_names_to_load = {"NIFTY", "SENSEX"}` means the StratX instrument master is filtered to those names.
 * `net_buckets` keeps only the running net buckets. It should not be split into positive and negative buckets.
 * Positive and negative net limits come from the confirmed margin at startup and are held in memory for the session.

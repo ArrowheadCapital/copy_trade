@@ -103,8 +103,8 @@ Retry and net tracking are saved separately from the CSV snapshots. GreekSoft us
 
 | Retry stage                | GreekSoft                                                                                                                                            | StratX                                                                                                                                |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Placement HTTP             | Up to four total attempts for eligible failures, with a fresh price evaluation.                                                                      | Up to three total attempts for eligible failures, with repricing.                                                                     |
-| Tracked order-book failure | Up to three retries for eligible cancelled or exchange-rejected orders, using remaining pending quantity. Some rejection codes force market pricing. | Up to two retries per failed client on eligible cancellations or price/LPP rejections. The retry recalculates price for the contract. |
+| Placement HTTP             | Up to four total attempts for eligible failures, with a fresh price evaluation.                                                                      | Up to four total attempts for eligible failures, with repricing.                                                                      |
+| Tracked order-book failure | Up to three retries for eligible cancelled or exchange-rejected orders, using remaining pending quantity. Some rejection codes force market pricing. | Up to three retries per failed client on eligible cancellations or price/LPP rejections. The retry recalculates price for the contract. |
 
 HTTP attempts and order-book retries have separate budgets. See [retry behavior](copy_trade_retry_doc.md) for statuses, rejection codes, and connection-reset rules.
 
