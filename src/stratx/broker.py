@@ -1360,6 +1360,7 @@ class StratX:
                 redis_expiries=self.redis_option_expiries,
                 underlying=pricing_symbol,
                 expiry=self.to_yyyymmdd(expiry),
+                buffer_percent=order_info.get("buffer_percent", 30),
             )
             order_info["price"] = new_price
             return new_price
@@ -1700,7 +1701,7 @@ class StratX:
             printt(f"Error in get_retry_instrument_details: {e}")
             return None, None
 
-    def retry_single_orderbook_row(self, row, root_order_id, client_ids, retry_batch_start_ts=None, *, retry_no):
+    def retry_single_orderbook_row(self, row, root_order_id, client_ids, retry_batch_start_ts=None, *, retry_no, buffer_percent):
         try:
             url = f"https://{cre.stratX_url}/api/v1/orders/place-order/"
             symbol = str(self.get_orderbook_row_value(row, "symbol", "")).strip().upper()
@@ -1771,10 +1772,11 @@ class StratX:
                     redis_expiries=self.redis_option_expiries,
                     underlying=pricing_symbol,
                     expiry=self.to_yyyymmdd(expiry),
+                    buffer_percent=buffer_percent,
                 )
             timing_ctx["price_calc_ms"] = (time.perf_counter() - _t0) * 1000
 
-            printt(f"STRATX_ORDERBOOK_RETRY_SUBMIT | root_id={root_order_id} | clients={len(client_ids)} | sym={payload_symbol} | side={side} | qty={quantity} | price={price} | description={description} | retry_ref_source={self.get_orderbook_row_value(row, 'reference_id', '')} | retry_no={retry_no} | force_zero_price={force_zero_price}")
+            printt(f"STRATX_ORDERBOOK_RETRY_SUBMIT | root_id={root_order_id} | clients={len(client_ids)} | sym={payload_symbol} | side={side} | qty={quantity} | price={price} | description={description} | retry_ref_source={self.get_orderbook_row_value(row, 'reference_id', '')} | retry_no={retry_no} | force_zero_price={force_zero_price} | buffer_percent={buffer_percent}")
 
             net_meta = None
             if any(self.is_net_orderbook_client(client_id) for client_id in client_ids):
@@ -1808,18 +1810,20 @@ class StratX:
                 source_exit_quantity=source_exit_quantity,
                 retry_quantity_limited=limited_quantity is not None,
                 force_zero_price=force_zero_price,
+                buffer_percent=buffer_percent,
             )
         except Exception as e:
             printt(f"STRATX_ORDERBOOK_RETRY_SUBMIT_FAILED | root_id={root_order_id} | error={e}")
             return []
 
-    def get_retry_group_key(self, root_order_id, reference_id, retry_no, row):
+    def get_retry_group_key(self, root_order_id, reference_id, retry_no, row, buffer_percent):
         try:
             strike = self.get_orderbook_row_value(row, "strike", "")
             return (
                 str(root_order_id),
                 str(reference_id),
                 int(retry_no),
+                buffer_percent,
                 str(self.get_orderbook_row_value(row, "symbol", "")).strip().upper(),
                 str(self.get_orderbook_row_value(row, "exchange", "")).strip().upper(),
                 str(self.get_orderbook_row_value(row, "segment", "")).strip().upper(),
@@ -1897,7 +1901,13 @@ class StratX:
                             self.release_stratx_net_from_orderbook(root_order_id, row, release_reason)
                         continue
 
-                    group_key = self.get_retry_group_key(root_order_id, reference_id, retry_no, row)
+                    buffer_percent = 30
+                    if retry_no == StratX.max_orderbook_retries:
+                        buffer_percent = 0
+                    elif status == "REJECTED":
+                        buffer_percent = max(10, 30 - 10 * retry_no)
+
+                    group_key = self.get_retry_group_key(root_order_id, reference_id, retry_no, row, buffer_percent)
                     if group_key is None:
                         if self.is_net_orderbook_client(client_id):
                             self.release_stratx_net_from_orderbook(root_order_id, row, "orderbook_retry_group_failed")
@@ -1909,6 +1919,7 @@ class StratX:
                             "row": row,
                             "root_order_id": root_order_id,
                             "retry_no": retry_no,
+                            "buffer_percent": buffer_percent,
                             "client_ids": [],
                             "client_id_set": set(),
                         },
@@ -1933,6 +1944,7 @@ class StratX:
                         client_ids,
                         retry_batch_start_ts,
                         retry_no=group["retry_no"],
+                        buffer_percent=group["buffer_percent"],
                     )
                     if not retry_orders:
                         row_client_id = str(self.get_orderbook_row_value(group["row"], "client_id", "")).strip()
@@ -1955,7 +1967,7 @@ class StratX:
         except Exception as e:
             printt(f"Error in retry_failed_orderbook_orders: {e}")
 
-    def place_stratx_single_order(self, url, strategy_name, symbol, strike, expiry, side, quantity, price, exchange, segment, right, freez, lot_size=None, csv_read_ts=None, timing_ctx=None, root_order_id=None, client_ids=None, description=None, net_meta=None, reconciliation_key=None, source_order_id="", *, source_exit_quantity=0, retry_quantity_limited=False, force_zero_price=False):
+    def place_stratx_single_order(self, url, strategy_name, symbol, strike, expiry, side, quantity, price, exchange, segment, right, freez, lot_size=None, csv_read_ts=None, timing_ctx=None, root_order_id=None, client_ids=None, description=None, net_meta=None, reconciliation_key=None, source_order_id="", *, source_exit_quantity=0, retry_quantity_limited=False, force_zero_price=False, buffer_percent=30):
         try:
             if reconciliation_key and not self.is_stratx_reconciliation_enabled():
                 return []
@@ -2065,6 +2077,7 @@ class StratX:
                 "quantity": quantity,
                 "price": price,
                 "force_zero_price": force_zero_price,
+                "buffer_percent": buffer_percent,
                 "exchange": exchange,
                 "segment": segment,
                 "strategy_name": strategy_name,

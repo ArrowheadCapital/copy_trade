@@ -863,7 +863,7 @@ Meaning:
 StratX failed-order retry:
 
 ```text
-STRATX_ORDERBOOK_RETRY_SUBMIT | root_id=... | clients=... | sym=... | side=... | qty=... | price=... | description=... | retry_ref_source=... | retry_no=... | force_zero_price=...
+STRATX_ORDERBOOK_RETRY_SUBMIT | root_id=... | clients=... | sym=... | side=... | qty=... | price=... | description=... | retry_ref_source=... | retry_no=... | force_zero_price=... | buffer_percent=...
 ```
 
 This logs once per retry batch, not once per client.
@@ -1454,6 +1454,7 @@ Current live offset behavior:
 
 * BUY: price moves above LTP/avg.
 * SELL: price moves below LTP/avg.
+* The default buffer is 30% with a 15-point minimum, or a 7.5-point minimum on BSE expiry day. StratX price/LPP rejection retries reduce both the percentage and the minimum.
 
 ### `get_stratx_net_bucket(symbol, right)`
 
@@ -1979,7 +1980,7 @@ For each orderbook row:
 
 ### `get_retry_group_key(...)`
 
-Builds a grouping key so one retry order can cover many failed clients that share the same root, failed reference, retry number, and order details.
+Builds a grouping key so one retry order can cover many failed clients that share the same root, failed reference, retry number, price buffer, and order details.
 
 The grouping key does not include orderbook `quantity`, because StratX orderbook quantity can already include API-side client multipliers.
 
@@ -1999,7 +2000,7 @@ Reconstructs a retry order from the orderbook row:
 
 A retry uses the original submitted quantity from `order_meta_by_root[root_order_id]["quantity"]`, or the saved quantity for its reference ID if a previous retry was trimmed by the ITM cap. Both quantities are in units before StratX applies client multipliers.
 
-The first two retries recalculate price using Redis LTP/reference, circuit and TER data when available. The final order-book retry forces price `0` with `LIMIT`, including every HTTP attempt for that retry. It passes only the failed `client_ids` for that group.
+The first two retries recalculate price using Redis LTP/reference, circuit and TER data when available. On price/LPP rejections, the buffer reduces from the original 30% to 20% and 10%, with minimums of 15, 10 and 5 points (7.5, 5 and 2.5 on BSE expiry day). Cancellation retries use the original 30% buffer before the final retry. The final order-book retry forces price `0` with `LIMIT`. Each retry retains its selected buffer or forced zero price across its HTTP attempts. It passes only the failed `client_ids` for that group, grouping by retry number and buffer.
 
 ## Standalone StratX Orderbook Export
 

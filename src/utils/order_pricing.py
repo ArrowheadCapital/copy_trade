@@ -137,7 +137,7 @@ def get_redis_ltp_avg(cache_symbol):
 
 def price_from_avg_ltp_or_fallback(
     side, tick_size, cache_symbol=None, zero_if_ltp_outside_ter=False, *,
-    redis_expiries=None, underlying=None, expiry=None,
+    redis_expiries=None, underlying=None, expiry=None, buffer_percent=30,
 ):
     try:
         if cache_symbol:
@@ -151,11 +151,12 @@ def price_from_avg_ltp_or_fallback(
             if ltp is not None:
                 cache_key = str(cache_symbol).strip().upper()
                 is_bse_expiry = cache_key.startswith(("SENSEX", "BANKEX")) and today_expiry_token in cache_key
+                buffer_rate = buffer_percent / 100
+                base_minimum = 7.5 if is_bse_expiry else 15
+                minimum_buffer = base_minimum * buffer_percent / 30
 
                 def get_offset(value):
-                    if is_bse_expiry:
-                        return max(value * 0.30, 7.5)
-                    return max(value * 0.30, 15)
+                    return max(value * buffer_rate, minimum_buffer)
 
                 offset_ltp = get_offset(ltp)
 
